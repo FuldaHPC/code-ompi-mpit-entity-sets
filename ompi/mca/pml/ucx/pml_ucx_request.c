@@ -33,7 +33,9 @@ static int mca_pml_ucx_request_free(ompi_request_t **rptr)
 
     /* UCX does not keep whether this was a send or a receive: the kind of the freeing event is unknown here, a tool
        takes it from the created event with the same token */
-    ompi_mpit_raise_request_handle(0, req->req_mpi_object.comm, req, OMPI_REQUEST_KIND_UNKNOWN, 0);
+    if (!MCA_PML_BASE_EVENT_TAG_INTERNAL(req->req_status.MPI_TAG)) {   /* set by the posting call */
+        ompi_mpit_raise_request_handle(0, req->req_mpi_object.comm, req, OMPI_REQUEST_KIND_UNKNOWN, 0);
+    }
     *rptr = MPI_REQUEST_NULL;
     mca_pml_ucx_request_reset(req);
     ucp_request_free(req);

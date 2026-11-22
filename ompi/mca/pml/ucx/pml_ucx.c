@@ -673,7 +673,10 @@ int mca_pml_ucx_irecv(void *buf, size_t count, ompi_datatype_t *datatype,
 
     PML_UCX_VERBOSE(8, "got request %p", (void*)req);
     mca_pml_ucx_event_start(MCA_PML_BASE_EVENT_RECV_START, comm, req, src, tag, count, datatype, 0);
-    ompi_mpit_raise_request_handle(1, comm, req, OMPI_REQUEST_KIND_PML_RECV, 0);
+    req->req_status.MPI_TAG = tag;   /* lets request_free tell an internal request (overwritten at completion) */
+    if (!MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
+        ompi_mpit_raise_request_handle(1, comm, req, OMPI_REQUEST_KIND_PML_RECV, 0);
+    }
     if (OPAL_UNLIKELY(mca_pml_ucx_skipped_complete == (const void *) req)) {
         /* matched immediately: the completion callback ran inside the post call and left the event to us */
         int cflags = 0;
@@ -983,7 +986,10 @@ int mca_pml_ucx_isend(const void *buf, size_t count, ompi_datatype_t *datatype,
            callback knows neither the communicator nor the peer. */
         mca_pml_ucx_event_start(MCA_PML_BASE_EVENT_SEND_START, comm, req, dst, tag, count,
                                 datatype, mca_pml_ucx_event_mode_flags(mode));
-        ompi_mpit_raise_request_handle(1, comm, req, OMPI_REQUEST_KIND_PML_SEND, 0);
+        req->req_status.MPI_TAG = tag;   /* the status of a send carries no tag for the user */
+        if (!MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
+            ompi_mpit_raise_request_handle(1, comm, req, OMPI_REQUEST_KIND_PML_SEND, 0);
+        }
         req->req_mpi_object.comm = comm;
 #if MPI_VERSION >= 4
         if (OPAL_LIKELY(mca_pml_ucx_request_cancel == req->req_cancel)) {
@@ -1242,6 +1248,7 @@ int mca_pml_ucx_imrecv(void *buf, size_t count, ompi_datatype_t *datatype,
     /* the tag of a matched message is not kept: report MPI_ANY_TAG */
     mca_pml_ucx_event_start(MCA_PML_BASE_EVENT_RECV_START, (*message)->comm, req,
                             (*message)->peer, MPI_ANY_TAG, count, datatype, 0);
+    req->req_status.MPI_TAG = MPI_ANY_TAG;
     ompi_mpit_raise_request_handle(1, (*message)->comm, req, OMPI_REQUEST_KIND_PML_RECV, 0);
     req->req_mpi_object.comm = (*message)->comm;
     PML_UCX_MESSAGE_RELEASE(message);

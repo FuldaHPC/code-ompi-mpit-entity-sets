@@ -473,8 +473,10 @@ request while it exists. They are not bound to an object.
    read in the handler; the token is invalid afterwards. A persistent request has one created and one freeing
    event however often it is started; use the request state events for the activations.
 
-   Raised for the requests of non-blocking calls, persistent requests, and the requests the ``libnbc`` component
-   creates, also those a component creates internally. **Not** raised for the internal requests of blocking calls
+   Raised for the requests of non-blocking calls, persistent requests, and the collective requests the ``libnbc``
+   component creates. **Not** raised for the point-to-point requests Open MPI posts internally for a collective
+   operation (tag below ``MPI_ANY_TAG``; nobody holds their handle, their envelope events still carry the parent
+   token), and **not** for the internal requests of blocking calls
    and **not** for an operation that completes inline and returns a shared, pre-completed request (for example a
    one-byte ``MPI_Isend``): that request is not an object of its own, has no unique token, and has no events. A
    tool must accept a request handle it never saw created.
@@ -500,7 +502,8 @@ Request state events
 
 ``ompi.mpi.request_activated``, ``ompi.mpi.request_completed``
    Level 4, bound to a communicator. A request was activated, or completed (all its work is done; raised before
-   the request is completed towards the user). Payload (4 elements): ``request`` (``uint64``, the ``MPI_Request``
+   the request is completed towards the user). Not raised for the point-to-point requests Open MPI posts internally
+   for a collective operation (see above). Payload (4 elements): ``request`` (``uint64``, the ``MPI_Request``
    handle, valid from the activated to the completed event of one activation), ``comm`` (``uint64``), ``kind``
    (``int32``: 0 point-to-point send, 1 point-to-point receive, 2 collective, 3 one-sided, 4 I/O, 5 generalized,
    6 partitioned) and ``flags`` (``int32``, 0x1 persistent). Currently raised for non-blocking and persistent

@@ -137,13 +137,21 @@ static inline int32_t mca_pml_base_event_peer_world(ompi_communicator_t *comm, i
     return NULL == proc ? -1 : (int32_t) proc->super.proc_name.vpid;
 }
 
+/* A message that Open MPI sends internally for a collective operation has a tag
+   below MPI_ANY_TAG (user tags are >= 0, a receive may use MPI_ANY_TAG == -1).
+   Its request is the library's own: no tool ever holds its handle, so it raises
+   no request lifetime or state events (sets HANDLE and REQUEST); its envelope
+   events (set P2P, with the parent token) are raised as usual. */
+#define MCA_PML_BASE_EVENT_TAG_INTERNAL(tag) ((tag) < MPI_ANY_TAG)
+
 /* which: MCA_PML_BASE_EVENT_SEND_START or MCA_PML_BASE_EVENT_RECV_START */
 static inline void mca_pml_base_event_raise_start(int which, ompi_communicator_t *comm,
                                                   const void *request, int peer, int tag,
                                                   size_t length, int flags)
 {
-    /* generic REQUEST_ACTIVATED; a request-less (inline) operation has no token and reports none */
-    if (NULL != request) {
+    /* generic REQUEST_ACTIVATED; a request-less (inline) operation has no token and reports none, nor does an
+       internal request of a collective */
+    if (NULL != request && !MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
         ompi_mpit_raise_request_state(1, comm, request,
                                       MCA_PML_BASE_EVENT_SEND_START == which ? OMPI_REQUEST_KIND_PML_SEND
                                                                              : OMPI_REQUEST_KIND_PML_RECV,
@@ -169,8 +177,8 @@ static inline void mca_pml_base_event_raise_complete(int which, ompi_communicato
                                                      const void *request, int peer, int tag,
                                                      size_t length, int flags)
 {
-    /* generic REQUEST_COMPLETED */
-    if (NULL != request) {
+    /* generic REQUEST_COMPLETED (not for an internal request of a collective) */
+    if (NULL != request && !MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
         ompi_mpit_raise_request_state(0, comm, request,
                                       MCA_PML_BASE_EVENT_SEND_COMPLETE == which ? OMPI_REQUEST_KIND_PML_SEND
                                                                                 : OMPI_REQUEST_KIND_PML_RECV,
