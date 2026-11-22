@@ -37,15 +37,15 @@
 /* OMPI-installed debug hook (sec. 5.10); NULL until/unless installed. */
 void (*mca_base_event_debug_raise_check_fn)(void) = NULL;
 
-/* Count of instance-pool acquisitions, for the white-box test to assert that an
-   all-drops raise consumes no instance (sec. 12.4).  Atomic because it is bumped
-   in the lock-free Step-3 delivery section, where concurrent raises would
-   otherwise race on a plain counter. */
-static opal_atomic_int64_t pool_acquire_count = 0;
+/* Count of instance acquisitions by the calling thread, for the white-box test
+   to assert that an all-drops raise consumes no instance (sec. 12.4).  Per
+   thread, so that concurrent raises do not share (and contend on) one counter;
+   the test reads it from the thread that raised. */
+static opal_thread_local int64_t pool_acquire_count = 0;
 
 int64_t mca_base_event_test_pool_acquires(void)
 {
-    return (int64_t) pool_acquire_count;
+    return pool_acquire_count;
 }
 
 /* --- Instance pool (lazy) ------------------------------------------------ */
@@ -420,6 +420,133 @@ static void process_to_free(to_free_t *tf)
 }
 
 /* ======================================================================== */
+/* Dispatch snapshots: the lock-free raise path (sec. 5.9)                   */
+/* ======================================================================== */
+
+/* The raise path used to take mca_base_event_lock twice per raised event (to
+   snapshot the registrations and to release them again) and to retain and
+   release every delivered registration and slot with atomic reference counts.
+   Under event rates of one event per message this dominated the cost of
+   observation.  Instead, every change of an event's registration set rebuilds
+   an immutable snapshot under the lock and publishes it; a raise reads the
+   published snapshot without the lock.
+
+   The snapshot holds one reference on every registration and slot it lists, so
+   a raise needs no per-delivery reference counting.  A replaced snapshot is
+   "retired" and freed (dropping those references) only once event->raisers has
+   been observed at zero: a raise increments raisers BEFORE it loads the
+   snapshot pointer, and a rebuild swaps the pointer BEFORE it reads raisers,
+   both with full barriers, so a raise either is counted or loads the new
+   pointer.  If rebuilding fails for lack of memory, event->snap_stale makes
+   raises take the locked path below until a later rebuild succeeds. */
+
+typedef struct {
+    mca_base_event_registration_t *reg;
+    void                          *obj;                                    /* reg->obj_handle */
+    mca_base_event_cb_t           *select[MCA_BASE_EVENT_CB_REQUIRE_V1_MAX + 1]; /* by context */
+    mca_base_event_cb_t           *held[MCA_BASE_EVENT_CB_REQUIRE_MAX];        /* references */
+    mca_base_event_dropped_cb_t   *dropped_slot;
+} dispatch_snap_entry_t;
+
+typedef struct dispatch_snap_t {
+    struct dispatch_snap_t *next_retired;   /* MUST stay first (event_destructor) */
+    int                     n;
+    dispatch_snap_entry_t   e[];
+} dispatch_snap_t;
+
+static mca_base_event_cb_t *select_callback(mca_base_event_registration_t *reg,
+                                            mca_base_event_cb_safety_t context);
+
+/* Drop the references of a snapshot and free it.  Caller holds the lock. */
+static void snap_free_locked(dispatch_snap_t *snap, to_free_t *tf)
+{
+    int i, l;
+
+    for (i = 0; i < snap->n; ++i) {
+        for (l = 0; l < MCA_BASE_EVENT_CB_REQUIRE_MAX; ++l) {
+            release_cb_slot(snap->e[i].held[l], tf);
+        }
+        release_dropped_slot(snap->e[i].dropped_slot, tf);
+        release_reg(snap->e[i].reg, tf);
+    }
+    free(snap);
+}
+
+/* Free the retired snapshots of an event if no raise can still read them.
+   Caller holds the lock. */
+static void snap_reclaim_locked(mca_base_event_t *event, to_free_t *tf)
+{
+    opal_atomic_mb();
+    if (0 != event->raisers) {
+        return;   /* the last raise to finish reclaims (mca_base_event_raise_internal) */
+    }
+    while (NULL != event->retired_snaps) {
+        dispatch_snap_t *snap = (dispatch_snap_t *) event->retired_snaps;
+        event->retired_snaps = snap->next_retired;
+        snap_free_locked(snap, tf);
+    }
+}
+
+/* Rebuild and publish the snapshot of an event after its registration set (or a
+   callback / dropped handler of one of its registrations) changed.  Caller holds
+   the lock. */
+static void snap_rebuild_locked(mca_base_event_t *event, to_free_t *tf)
+{
+    dispatch_snap_t *snap = NULL, *old;
+    opal_list_item_t *item;
+    int n = 0, i = 0, l;
+
+    OPAL_LIST_FOREACH_DECL (r, &event->registrations, mca_base_event_registration_t) {
+        if (!r->dead) {
+            ++n;
+        }
+    }
+    if (n > 0) {
+        snap = malloc(sizeof(*snap) + (size_t) n * sizeof(dispatch_snap_entry_t));
+        if (NULL == snap) {
+            event->snap_stale = true;   /* keep delivering correctly, via the locked path */
+            return;
+        }
+        snap->next_retired = NULL;
+        for (item = opal_list_get_first(&event->registrations);
+             item != opal_list_get_end(&event->registrations); item = opal_list_get_next(item)) {
+            mca_base_event_registration_t *reg = (mca_base_event_registration_t *) item;
+            dispatch_snap_entry_t *e;
+            if (reg->dead) {
+                continue;
+            }
+            e = &snap->e[i++];
+            e->reg = reg;
+            e->obj = reg->obj_handle;
+            (void) opal_atomic_add_fetch_32(&reg->refcount, 1);
+            for (l = 0; l < MCA_BASE_EVENT_CB_REQUIRE_MAX; ++l) {
+                e->held[l] = reg->callbacks[l];
+                if (NULL != e->held[l]) {
+                    (void) opal_atomic_add_fetch_32(&e->held[l]->refcount, 1);
+                }
+            }
+            for (l = 0; l <= MCA_BASE_EVENT_CB_REQUIRE_V1_MAX; ++l) {
+                e->select[l] = select_callback(reg, (mca_base_event_cb_safety_t) l);
+            }
+            e->dropped_slot = reg->dropped_slot;
+            if (NULL != e->dropped_slot) {
+                (void) opal_atomic_add_fetch_32(&e->dropped_slot->refcount, 1);
+            }
+        }
+        snap->n = i;
+    }
+    event->snap_stale = false;
+
+    /* Publish (full barrier), then retire the old snapshot. */
+    old = (dispatch_snap_t *) opal_atomic_swap_ptr(&event->dispatch_snap, (intptr_t) snap);
+    if (NULL != old) {
+        old->next_retired = (dispatch_snap_t *) event->retired_snaps;
+        event->retired_snaps = old;
+    }
+    snap_reclaim_locked(event, tf);
+}
+
+/* ======================================================================== */
 /* Deferred-release fold (sec. 7.1)                                          */
 /* ======================================================================== */
 
@@ -471,6 +598,7 @@ int mca_base_event_handle_alloc(int event_index, void *obj_handle,
 {
     mca_base_event_t *event;
     mca_base_event_registration_t *reg;
+    to_free_t tf;
     int rc;
 
     rc = mca_base_event_get_by_index(event_index, &event);
@@ -553,7 +681,10 @@ int mca_base_event_handle_alloc(int event_index, void *obj_handle,
     }
     live_registration_count++;
 
+    to_free_init(&tf);
+    snap_rebuild_locked(event, &tf);
     opal_mutex_unlock(&mca_base_event_lock);
+    process_to_free(&tf);
 
     *reg_out = reg;
     return OPAL_SUCCESS;
@@ -674,6 +805,9 @@ int mca_base_event_handle_free(mca_base_event_registration_t *reg, void *user_da
         reg->dropped_slot->dead = true;
     }
 
+    /* Raises that start from now on no longer see the registration. */
+    snap_rebuild_locked(reg->event, &tf);
+
     /* The reg is leaving; remove its contribution to the gate (the slots are
        marked dead but not NULLed, so reg_is_active can't detect the change).
        On the last-listener (1->0) transition, fire the source deactivate hook
@@ -789,6 +923,7 @@ int mca_base_event_register_callback(mca_base_event_registration_t *reg,
     reg->callbacks[cb_safety] = new_slot; /* NULL on removal */
 
     update_num_active(reg, was_active);
+    snap_rebuild_locked(reg->event, &tf);
 
     release_cb_slot(old_slot, &tf);
     opal_mutex_unlock(&mca_base_event_lock);
@@ -903,6 +1038,7 @@ int mca_base_event_set_dropped_handler(mca_base_event_registration_t *reg,
     (void) opal_atomic_swap_64(&reg->dropped, 0);
 
     update_num_active(reg, was_active);
+    snap_rebuild_locked(reg->event, &tf);
 
     release_dropped_slot(old_slot, &tf);
     opal_mutex_unlock(&mca_base_event_lock);
@@ -1019,9 +1155,12 @@ static mca_base_event_cb_t *select_callback(mca_base_event_registration_t *reg,
     return NULL;
 }
 
-void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_source_t *source,
-                                   void *obj_handle, const void *data,
-                                   mca_base_event_cb_safety_t context)
+/* The locked dispatch path: snapshot the registrations under the lock, deliver
+   without it, reconcile under it again.  Used only while an event's published
+   snapshot is stale (a rebuild ran out of memory); see snap_rebuild_locked. */
+static void raise_locked(mca_base_event_t *event, mca_base_event_source_t *source,
+                         void *obj_handle, const void *data,
+                         mca_base_event_cb_safety_t context)
 {
     dispatch_entry_t inline_snap[MCA_BASE_EVENT_SNAP_INLINE];
     dispatch_entry_t *snap = inline_snap;
@@ -1149,7 +1288,7 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
             }
         } else {
             inst = (mca_base_event_instance_t *) fli;
-            (void) opal_atomic_add_fetch_64(&pool_acquire_count, 1);
+            pool_acquire_count++;
             inst->event = event;
             inst->source = source;
             inst->timestamp = source_timestamp(source);
@@ -1192,6 +1331,118 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
     if (snap != inline_snap) {
         free(snap);
     }
+    --dispatch_depth;
+}
+
+/* The lock-free dispatch path (see "Dispatch snapshots" above).  Steps as in
+   sec. 5.9: depth gate, single-source check, then deliver to the registrations
+   of the published snapshot that are bound to obj_handle.  The instance lives on
+   the stack for the duration of the callbacks (an instance is valid only while
+   a callback runs); it is filled lazily, so an all-drops raise builds none. */
+void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_source_t *source,
+                                   void *obj_handle, const void *data,
+                                   mca_base_event_cb_safety_t context)
+{
+    mca_base_event_instance_t inst_storage;
+    mca_base_event_instance_t *inst = NULL;
+    dispatch_snap_t *snap;
+    bool exhausted = false;
+    int i;
+
+    if (OPAL_UNLIKELY(event->snap_stale)) {
+        raise_locked(event, source, obj_handle, data, context);
+        return;
+    }
+
+    /* Step 0: recursion-depth gate at ENTRY (sec. 5.9). */
+    if (++dispatch_depth > MCA_BASE_EVENT_MAX_DISPATCH_DEPTH) {
+        --dispatch_depth;
+        return;
+    }
+
+#if OPAL_ENABLE_DEBUG
+    if (NULL != mca_base_event_debug_raise_check_fn) {
+        mca_base_event_debug_raise_check_fn();
+    }
+    assert(context != MCA_BASE_EVENT_CB_REQUIRE_ASYNC_SIGNAL_SAFE);
+#endif
+
+    /* Step 1: single-source check. */
+    if (NULL == source) {
+        source = event->source;
+    } else if (source != event->source) {
+        --dispatch_depth;
+        return;
+    }
+
+    /* Step 2: announce this raise, then read the snapshot (order matters, see
+       snap_rebuild_locked). */
+    (void) opal_atomic_add_fetch_32(&event->raisers, 1);
+    snap = (dispatch_snap_t *) event->dispatch_snap;
+
+    /* Step 3: deliver. */
+    for (i = 0; NULL != snap && i < snap->n; ++i) {
+        dispatch_snap_entry_t *e = &snap->e[i];
+        mca_base_event_cb_t *slot;
+        int64_t n = 0;
+
+        /* Object-binding filter (sec. 6.1): not a recipient, not a drop. */
+        if (e->obj != obj_handle) {
+            continue;
+        }
+        slot = ((int) context <= MCA_BASE_EVENT_CB_REQUIRE_V1_MAX) ? e->select[context] : NULL;
+        if (NULL == slot) {
+            /* Drop: accumulate (flushed before the next delivery). */
+            (void) opal_atomic_add_fetch_64(&e->reg->dropped, 1);
+            continue;
+        }
+        if (NULL == inst && !exhausted) {
+            if (OPAL_UNLIKELY(force_pool_exhaustion)) {
+                exhausted = true;
+            } else {
+                inst = &inst_storage;
+                pool_acquire_count++;
+                inst->event = event;
+                inst->source = source;
+                inst->timestamp = source_timestamp(source);
+                inst->data_len = event->data_extent;
+                if (event->data_extent > 0 && NULL != data) {
+                    memcpy(inst->data, data, event->data_extent);
+                }
+            }
+        }
+        /* Capture-and-clear pending drops for the dropped handler.  Without a
+           handler the count is not observable (installing one resets it), so
+           it is left to accumulate and costs no atomic here. */
+        if (NULL != e->dropped_slot) {
+            n = opal_atomic_swap_64(&e->reg->dropped, 0);
+        }
+        if (exhausted) {
+            /* No instance: restore the captured count plus this raise,
+               saturating (sec. 5.9 step 3). */
+            int64_t addend = (n < 0 || n >= INT64_MAX) ? OPAL_COUNT_MAX : n + 1;
+            (void) opal_atomic_add_fetch_64(&e->reg->dropped, addend);
+            continue;
+        }
+        if (n != 0 && NULL != e->dropped_slot->dropped_cb) {
+            e->dropped_slot->dropped_cb(mca_base_event_saturate_to(n, OPAL_COUNT_MAX), e->reg,
+                                        source->source_index, context,
+                                        e->dropped_slot->user_data);
+        }
+        slot->cb_function(inst, e->reg, context, slot->user_data);
+    }
+
+    /* Step 4: the last raise to leave frees snapshots retired meanwhile. */
+    if (0 == opal_atomic_sub_fetch_32(&event->raisers, 1) && NULL != event->retired_snaps) {
+        to_free_t tf;
+        to_free_init(&tf);
+        opal_mutex_lock(&mca_base_event_lock);
+        snap_reclaim_locked(event, &tf);
+        opal_mutex_unlock(&mca_base_event_lock);
+        process_to_free(&tf);
+    }
+
+    /* Step 5: decrement the depth counter. */
     --dispatch_depth;
 }
 

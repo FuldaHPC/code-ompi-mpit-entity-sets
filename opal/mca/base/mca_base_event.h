@@ -211,6 +211,19 @@ typedef struct mca_base_event_t {
     opal_atomic_int32_t             num_active;
     opal_list_t                     registrations;     /* mca_base_event_registration_t */
     void                           *ctx;
+    /** Lock-free raise path (sec. 5.9): an immutable snapshot of the live
+        registrations, rebuilt under mca_base_event_lock whenever the set or a
+        callback changes, and read by the raise path without the lock.  NULL
+        when the event has no live registration. */
+    opal_atomic_intptr_t            dispatch_snap;
+    /** Number of raises currently reading dispatch_snap.  A replaced snapshot
+        is freed only once this count has been observed at zero. */
+    opal_atomic_int32_t             raisers;
+    /** Replaced snapshots that may still be read (list, under the lock). */
+    void                           *retired_snaps;
+    /** Snapshot could not be rebuilt (out of memory): raise takes the locked
+        path until the next successful rebuild (under the lock). */
+    bool                            snap_stale;
 } mca_base_event_t;
 OBJ_CLASS_DECLARATION(mca_base_event_t);
 

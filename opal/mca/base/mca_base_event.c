@@ -749,6 +749,16 @@ static void event_destructor(mca_base_event_t *event)
     if (NULL != event->enumerator) {
         OBJ_RELEASE(event->enumerator);
     }
+    /* Dispatch snapshots (mca_base_event_dispatch.c) are malloc'ed blocks whose
+       first member links the retired list.  Free the memory only: references
+       they hold belong to registrations a tool failed to free before finalize,
+       which leak anyway (see dispatch_finalize). */
+    free((void *) event->dispatch_snap);
+    while (NULL != event->retired_snaps) {
+        void *next = *(void **) event->retired_snaps;
+        free(event->retired_snaps);
+        event->retired_snaps = next;
+    }
     OBJ_DESTRUCT(&event->registrations);
 }
 
