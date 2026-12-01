@@ -59,8 +59,8 @@ static mca_base_event_registration_t *self_free_reg = NULL;
 
 /* Order of delivered element-0 values (deferred delivery test); -1: off. */
 #define SEQ_MAX 512
-static int32_t      seq_log[SEQ_MAX];
-static int          seq_n = -1;
+static int32_t      dfr_log[SEQ_MAX];
+static int          dfr_n = -1;
 
 static void event_cb(mca_base_event_instance_t *inst,
                      mca_base_event_registration_t *reg __opal_attribute_unused__,
@@ -72,8 +72,8 @@ static void event_cb(mca_base_event_instance_t *inst,
     ++cb_fired;
     cb_safety_seen = cb_safety;
     (void) mca_base_event_read(inst, 0, &cb_read_a);
-    if (seq_n >= 0 && seq_n < SEQ_MAX) {
-        seq_log[seq_n++] = cb_read_a;
+    if (dfr_n >= 0 && dfr_n < SEQ_MAX) {
+        dfr_log[dfr_n++] = cb_read_a;
     }
     (void) mca_base_event_read(inst, 1, &cb_read_b);
     (void) mca_base_event_instance_get_timestamp(inst, &ts);
@@ -338,7 +338,7 @@ int main(int argc, char *argv[])
         /* Inside (nested) scopes: nothing until the outermost end, then in order,
            each with the timestamp of its raise. */
         cb_fired = 0;
-        seq_n = 0;
+        dfr_n = 0;
         mca_base_event_defer_begin();
         mca_base_event_defer_begin();
         for (i = 0; i < 3; ++i) {
@@ -352,14 +352,14 @@ int main(int argc, char *argv[])
         mca_base_event_defer_end();
         check("deferred: all delivered at the end of the outermost scope", 3 == cb_fired);
         check("deferred: delivered in the order raised",
-              3 == seq_n && 100 == seq_log[0] && 101 == seq_log[1] && 102 == seq_log[2]);
+              3 == dfr_n && 100 == dfr_log[0] && 101 == dfr_log[1] && 102 == dfr_log[2]);
         check("deferred: timestamp of the raise, not of the delivery",
               cb_timestamp <= ts_after_raise);
 
         /* A full buffer is delivered on the spot (bounded memory, no drops). */
         if (cap > 0 && cap + 5 <= SEQ_MAX) {
             cb_fired = 0;
-            seq_n = 0;
+            dfr_n = 0;
             mca_base_event_defer_begin();
             for (i = 0; i < cap + 5; ++i) {
                 v = i;
@@ -370,9 +370,9 @@ int main(int argc, char *argv[])
             mca_base_event_defer_end();
             check("deferred: overflow loses no event", cap + 5 == cb_fired);
             for (i = 0; i < cap + 5; ++i) {
-                ok = ok && (i == seq_log[i]);
+                ok = ok && (i == dfr_log[i]);
             }
-            check("deferred: overflow keeps the order", ok && cap + 5 == seq_n);
+            check("deferred: overflow keeps the order", ok && cap + 5 == dfr_n);
         }
 
         /* An unbalanced end is harmless. */
@@ -380,7 +380,7 @@ int main(int argc, char *argv[])
         mca_base_event_defer_end();
         mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
         check("deferred: unbalanced end leaves delivery immediate", 1 == cb_fired);
-        seq_n = -1;
+        dfr_n = -1;
     }
 
     /* --- Drop accounting + dropped-handler flush before next delivery. */
