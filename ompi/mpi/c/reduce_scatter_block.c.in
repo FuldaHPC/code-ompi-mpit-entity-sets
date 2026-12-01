@@ -29,6 +29,7 @@
 #include <stdio.h>
 
 #include "ompi/mpi/c/bindings.h"
+#include "opal/mca/base/mca_base_event.h"
 #include "ompi/runtime/params.h"
 #include "ompi/communicator/communicator.h"
 #include "ompi/errhandler/errhandler.h"
@@ -105,9 +106,11 @@ PROTOTYPE ERROR_CLASS reduce_scatter_block(BUFFER_CONST sendbuf, BUFFER_OUT recv
     /* Invoke the coll component to perform the back-end operation */
 
     OBJ_RETAIN(op);
+    mca_base_event_defer_begin();
     err = comm->c_coll->coll_reduce_scatter_block(sendbuf, recvbuf, recvcount,
                                                  datatype, op, comm,
                                                  comm->c_coll->coll_reduce_scatter_block_module);
+    mca_base_event_defer_end();
     OBJ_RELEASE(op);
     OMPI_ERRHANDLER_RETURN(err, comm, err, FUNC_NAME);
 }

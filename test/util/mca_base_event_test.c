@@ -57,6 +57,11 @@ static int          dropped_fired = 0;
 static int          free_fired = 0;
 static mca_base_event_registration_t *self_free_reg = NULL;
 
+/* Order of delivered element-0 values (deferred delivery test); -1: off. */
+#define SEQ_MAX 512
+static int32_t      seq_log[SEQ_MAX];
+static int          seq_n = -1;
+
 static void event_cb(mca_base_event_instance_t *inst,
                      mca_base_event_registration_t *reg __opal_attribute_unused__,
                      mca_base_event_cb_safety_t cb_safety, void *user_data __opal_attribute_unused__)
@@ -67,6 +72,9 @@ static void event_cb(mca_base_event_instance_t *inst,
     ++cb_fired;
     cb_safety_seen = cb_safety;
     (void) mca_base_event_read(inst, 0, &cb_read_a);
+    if (seq_n >= 0 && seq_n < SEQ_MAX) {
+        seq_log[seq_n++] = cb_read_a;
+    }
     (void) mca_base_event_read(inst, 1, &cb_read_b);
     (void) mca_base_event_instance_get_timestamp(inst, &ts);
     (void) mca_base_event_instance_get_source(inst, &src);
@@ -313,6 +321,67 @@ int main(int argc, char *argv[])
     check("cb_safety == raise context (NONE)", MCA_BASE_EVENT_CB_REQUIRE_NONE == cb_safety_seen);
     check("event_get_source", src_index == cb_source_index);
     check("timestamp is non-negative", cb_timestamp >= 0);
+
+    /* --- Deferred delivery inside a defer scope (blocking collectives). */
+    {
+        int32_t v;
+        int ok = 1, cap = mca_base_event_defer_max;
+        opal_count_t ts_after_raise = 0;
+
+        /* Outside a scope: delivered at once. */
+        cb_fired = 0;
+        v = 7;
+        memcpy(buf, &v, sizeof(v));
+        mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
+        check("deferrable raise outside a scope is delivered at once", 1 == cb_fired);
+
+        /* Inside (nested) scopes: nothing until the outermost end, then in order,
+           each with the timestamp of its raise. */
+        cb_fired = 0;
+        seq_n = 0;
+        mca_base_event_defer_begin();
+        mca_base_event_defer_begin();
+        for (i = 0; i < 3; ++i) {
+            v = 100 + i;
+            memcpy(buf, &v, sizeof(v));
+            mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
+        }
+        (void) mca_base_event_source_get_timestamp(src_index, &ts_after_raise);
+        mca_base_event_defer_end();
+        check("deferred: nothing delivered inside the scope", 0 == cb_fired);
+        mca_base_event_defer_end();
+        check("deferred: all delivered at the end of the outermost scope", 3 == cb_fired);
+        check("deferred: delivered in the order raised",
+              3 == seq_n && 100 == seq_log[0] && 101 == seq_log[1] && 102 == seq_log[2]);
+        check("deferred: timestamp of the raise, not of the delivery",
+              cb_timestamp <= ts_after_raise);
+
+        /* A full buffer is delivered on the spot (bounded memory, no drops). */
+        if (cap > 0 && cap + 5 <= SEQ_MAX) {
+            cb_fired = 0;
+            seq_n = 0;
+            mca_base_event_defer_begin();
+            for (i = 0; i < cap + 5; ++i) {
+                v = i;
+                memcpy(buf, &v, sizeof(v));
+                mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
+            }
+            check("deferred: a full buffer is delivered before recording more", cap == cb_fired);
+            mca_base_event_defer_end();
+            check("deferred: overflow loses no event", cap + 5 == cb_fired);
+            for (i = 0; i < cap + 5; ++i) {
+                ok = ok && (i == seq_log[i]);
+            }
+            check("deferred: overflow keeps the order", ok && cap + 5 == seq_n);
+        }
+
+        /* An unbalanced end is harmless. */
+        cb_fired = 0;
+        mca_base_event_defer_end();
+        mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
+        check("deferred: unbalanced end leaves delivery immediate", 1 == cb_fired);
+        seq_n = -1;
+    }
 
     /* --- Drop accounting + dropped-handler flush before next delivery. */
     rc = mca_base_event_set_dropped_handler(reg, dropped_cb, NULL, NULL);

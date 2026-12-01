@@ -31,6 +31,7 @@
 #include <stdio.h>
 
 #include "ompi/mpi/c/bindings.h"
+#include "opal/mca/base/mca_base_event.h"
 #include "ompi/runtime/params.h"
 #include "ompi/communicator/communicator.h"
 #include "ompi/errhandler/errhandler.h"
@@ -150,10 +151,12 @@ PROTOTYPE ERROR_CLASS allgatherv(BUFFER_CONST sendbuf, COUNT sendcount, DATATYPE
     /* Invoke the coll component to perform the back-end operation */
     OMPI_COUNT_ARRAY_INIT(&recvcounts_desc, recvcounts);
     OMPI_DISP_ARRAY_INIT(&displs_desc, displs);
+    mca_base_event_defer_begin();
     err = comm->c_coll->coll_allgatherv(sendbuf, sendcount, sendtype,
                                        recvbuf, recvcounts_desc,
                                        displs_desc, recvtype, comm,
                                        comm->c_coll->coll_allgatherv_module);
+    mca_base_event_defer_end();
     OMPI_ERRHANDLER_RETURN(err, comm, err, FUNC_NAME);
 }
 

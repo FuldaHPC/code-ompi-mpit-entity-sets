@@ -32,6 +32,7 @@
 #include "opal/mca/base/mca_base_event.h"
 #include "opal/mca/base/mca_base_vari.h"
 #include "opal/mca/threads/thread_usage.h"
+#include "opal/mca/threads/tsd.h"
 #include "opal/util/clock_gettime.h"
 
 /* OMPI-installed debug hook (sec. 5.10); NULL until/unless installed. */
@@ -191,8 +192,14 @@ int mca_base_event_source_get_timestamp(int source_index, opal_count_t *timestam
    we acquire it here: the state torn down below (the live table + its count,
    the clock origin, and the lazy-create flags) is otherwise only ever touched
    under that lock, and taking it keeps that invariant intact. */
+static void defer_buf_release_own(void);
+
 static void dispatch_finalize(void)
 {
+    /* The finalizing thread's deferral buffer (other threads free theirs when
+       they exit); it is empty outside a collective. */
+    defer_buf_release_own();
+
     opal_mutex_lock(&mca_base_event_lock);
 
     /* v1 limitation: any registration a tool failed to free before finalize
@@ -1160,7 +1167,7 @@ static mca_base_event_cb_t *select_callback(mca_base_event_registration_t *reg,
    snapshot is stale (a rebuild ran out of memory); see snap_rebuild_locked. */
 static void raise_locked(mca_base_event_t *event, mca_base_event_source_t *source,
                          void *obj_handle, const void *data,
-                         mca_base_event_cb_safety_t context)
+                         mca_base_event_cb_safety_t context, const opal_count_t *recorded_ts)
 {
     dispatch_entry_t inline_snap[MCA_BASE_EVENT_SNAP_INLINE];
     dispatch_entry_t *snap = inline_snap;
@@ -1291,7 +1298,7 @@ static void raise_locked(mca_base_event_t *event, mca_base_event_source_t *sourc
             pool_acquire_count++;
             inst->event = event;
             inst->source = source;
-            inst->timestamp = source_timestamp(source);
+            inst->timestamp = (NULL != recorded_ts) ? *recorded_ts : source_timestamp(source);
             /* Copy only the un-rounded element extent the producer supplied, not
                the 8-byte-rounded buffer_size -- otherwise this would over-read
                past a producer payload sized to the element layout, e.g. a bare
@@ -1338,10 +1345,12 @@ static void raise_locked(mca_base_event_t *event, mca_base_event_source_t *sourc
    sec. 5.9: depth gate, single-source check, then deliver to the registrations
    of the published snapshot that are bound to obj_handle.  The instance lives on
    the stack for the duration of the callbacks (an instance is valid only while
-   a callback runs); it is filled lazily, so an all-drops raise builds none. */
-void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_source_t *source,
-                                   void *obj_handle, const void *data,
-                                   mca_base_event_cb_safety_t context)
+   a callback runs); it is filled lazily, so an all-drops raise builds none.
+   recorded_ts: the timestamp of a deferred event (taken when it was raised), or
+   NULL to read the clock now. */
+static void raise_dispatch(mca_base_event_t *event, mca_base_event_source_t *source,
+                           void *obj_handle, const void *data,
+                           mca_base_event_cb_safety_t context, const opal_count_t *recorded_ts)
 {
     mca_base_event_instance_t inst_storage;
     mca_base_event_instance_t *inst = NULL;
@@ -1350,7 +1359,7 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
     int i;
 
     if (OPAL_UNLIKELY(event->snap_stale)) {
-        raise_locked(event, source, obj_handle, data, context);
+        raise_locked(event, source, obj_handle, data, context, recorded_ts);
         return;
     }
 
@@ -1404,7 +1413,7 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
                 pool_acquire_count++;
                 inst->event = event;
                 inst->source = source;
-                inst->timestamp = source_timestamp(source);
+                inst->timestamp = (NULL != recorded_ts) ? *recorded_ts : source_timestamp(source);
                 inst->data_len = event->data_extent;
                 if (event->data_extent > 0 && NULL != data) {
                     memcpy(inst->data, data, event->data_extent);
@@ -1444,6 +1453,155 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
 
     /* Step 5: decrement the depth counter. */
     --dispatch_depth;
+}
+
+void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_source_t *source,
+                                   void *obj_handle, const void *data,
+                                   mca_base_event_cb_safety_t context)
+{
+    raise_dispatch(event, source, obj_handle, data, context, NULL);
+}
+
+/* ======================================================================== */
+/* Deferred delivery (see mca_base_event.h)                                  */
+/* ======================================================================== */
+
+/* One deferred event: what raise_dispatch needs to deliver it later.  The
+   payload is copied, so the producer's buffer may go away; the bound object
+   (a communicator) outlives the collective that raised the event. */
+typedef struct {
+    mca_base_event_t        *event;
+    mca_base_event_source_t *source;
+    void                    *obj_handle;
+    opal_count_t             timestamp;
+    uint64_t                 data[MCA_BASE_EVENT_DEFER_PAYLOAD / sizeof(uint64_t)];
+} defer_record_t;
+
+typedef struct {
+    int            n;
+    int            cap;
+    defer_record_t r[];
+} defer_buf_t;
+
+static opal_thread_local int          defer_depth = 0;
+static opal_thread_local bool         defer_flushing = false;
+static opal_thread_local defer_buf_t *defer_buf = NULL;
+
+/* Frees a thread's buffer when the thread exits (created on first use). */
+static opal_tsd_key_t defer_key;
+static bool           defer_key_created = false;
+
+static void defer_buf_destructor(void *value)
+{
+    free(value);
+}
+
+/* Allocate the calling thread's buffer; NULL if deferral is off or memory is
+   short, in which case the caller delivers at once. */
+static defer_buf_t *defer_buf_create(void)
+{
+    defer_buf_t *b;
+    int cap = mca_base_event_defer_max;
+
+    if (cap <= 0) {
+        return NULL;
+    }
+    if (cap > 65536) {
+        cap = 65536;
+    }
+    opal_mutex_lock(&mca_base_event_lock);
+    if (!defer_key_created) {
+        defer_key_created = (OPAL_SUCCESS == opal_tsd_key_create(&defer_key, defer_buf_destructor));
+    }
+    opal_mutex_unlock(&mca_base_event_lock);
+    if (!defer_key_created) {
+        return NULL;
+    }
+    b = malloc(sizeof(*b) + (size_t) cap * sizeof(defer_record_t));
+    if (NULL == b) {
+        return NULL;
+    }
+    b->n = 0;
+    b->cap = cap;
+    if (OPAL_SUCCESS != opal_tsd_setspecific(defer_key, b)) {
+        free(b);
+        return NULL;
+    }
+    defer_buf = b;
+    return b;
+}
+
+static void defer_buf_release_own(void)
+{
+    if (NULL != defer_buf) {
+        (void) opal_tsd_setspecific(defer_key, NULL);
+        free(defer_buf);
+        defer_buf = NULL;
+    }
+}
+
+/* Deliver the recorded events in the order raised.  Events raised by the
+   callbacks meanwhile are delivered at once (defer_flushing). */
+static void defer_flush(defer_buf_t *b)
+{
+    int i;
+
+    defer_flushing = true;
+    for (i = 0; i < b->n; ++i) {
+        defer_record_t *r = &b->r[i];
+        raise_dispatch(r->event, r->source, r->obj_handle, r->data,
+                       MCA_BASE_EVENT_CB_REQUIRE_NONE, &r->timestamp);
+    }
+    b->n = 0;
+    defer_flushing = false;
+}
+
+void mca_base_event_defer_begin(void)
+{
+    ++defer_depth;
+}
+
+void mca_base_event_defer_end(void)
+{
+    if (OPAL_UNLIKELY(defer_depth <= 0)) {
+        return;
+    }
+    if (0 == --defer_depth && NULL != defer_buf && 0 != defer_buf->n) {
+        defer_flush(defer_buf);
+    }
+}
+
+void mca_base_event_raise_deferrable_internal(mca_base_event_t *event,
+                                              mca_base_event_source_t *source,
+                                              void *obj_handle, const void *data)
+{
+    defer_buf_t *b = defer_buf;
+    defer_record_t *r;
+
+    if (0 == defer_depth || defer_flushing || event->data_extent > MCA_BASE_EVENT_DEFER_PAYLOAD
+        || (NULL == b && NULL == (b = defer_buf_create()))) {
+        raise_dispatch(event, source, obj_handle, data, MCA_BASE_EVENT_CB_REQUIRE_NONE, NULL);
+        return;
+    }
+
+    /* Single-source check (sec. 5.9 step 1), as on delivery. */
+    if (NULL == source) {
+        source = event->source;
+    } else if (source != event->source) {
+        return;
+    }
+
+    if (b->n == b->cap) {
+        defer_flush(b);   /* bounded: deliver what is there, then record */
+    }
+    r = &b->r[b->n++];
+    r->event = event;
+    r->source = source;
+    r->obj_handle = obj_handle;
+    r->timestamp = source_timestamp(source);
+    if (event->data_extent > 0 && NULL != data) {
+        memcpy(r->data, data, event->data_extent);
+    }
 }
 
 /* ======================================================================== */

@@ -30,6 +30,7 @@
 #include <stdio.h>
 
 #include "ompi/mpi/c/bindings.h"
+#include "opal/mca/base/mca_base_event.h"
 #include "ompi/runtime/params.h"
 #include "ompi/communicator/communicator.h"
 #include "ompi/errhandler/errhandler.h"
@@ -125,9 +126,11 @@ PROTOTYPE ERROR_CLASS alltoallw(BUFFER_CONST sendbuf, COUNT_ARRAY sendcounts,
     OMPI_COUNT_ARRAY_INIT(&recvcounts_desc, recvcounts);
     OMPI_DISP_ARRAY_INIT(&sdispls_desc, sdispls);
     OMPI_DISP_ARRAY_INIT(&rdispls_desc, rdispls);
+    mca_base_event_defer_begin();
     err = comm->c_coll->coll_alltoallw(sendbuf, sendcounts_desc, sdispls_desc, (ompi_datatype_t **) sendtypes,
                                       recvbuf, recvcounts_desc, rdispls_desc, (ompi_datatype_t **) recvtypes,
                                       comm, comm->c_coll->coll_alltoallw_module);
+    mca_base_event_defer_end();
     OMPI_ERRHANDLER_RETURN(err, comm, err, FUNC_NAME);
 }
 

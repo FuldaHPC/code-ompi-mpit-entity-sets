@@ -368,6 +368,51 @@ static inline void mca_base_event_raise_bound(mca_base_event_t *event,
 }
 
 /****************************************************************************
+ * Deferred delivery inside a defer scope.
+ *
+ * Inside a blocking collective, the internal messages form the critical path
+ * of the operation: a callback run on one of them delays the next message, and
+ * the delays add up along the path.  A producer raises such events with
+ * mca_base_event_raise_bound_deferrable(); while the calling thread is inside a
+ * scope (mca_base_event_defer_begin/end, opened around the collective), the
+ * event is recorded with its timestamp, bound object and payload in a fixed-size
+ * per-thread buffer and delivered when the outermost scope ends, in the order
+ * raised and with the timestamp of its occurrence.  Outside a scope, or for a
+ * payload larger than MCA_BASE_EVENT_DEFER_PAYLOAD, it is delivered at once.
+ *
+ * Memory is bounded: the buffer holds mca_base_event_defer_max records (MCA
+ * parameter, 0 disables deferral), is allocated on the first deferred event of
+ * a thread and freed when the thread exits.  A full buffer is delivered on the
+ * spot, so no event is dropped and nothing grows with the number of messages,
+ * ranks or threads beyond one buffer per thread that raises such events.
+ * Delivery runs in the context of the raise (NONE), with the registrations of
+ * the event at the time of delivery.
+ ****************************************************************************/
+
+#define MCA_BASE_EVENT_DEFER_PAYLOAD 48
+
+OPAL_DECLSPEC extern int mca_base_event_defer_max;
+
+OPAL_DECLSPEC void mca_base_event_defer_begin(void);
+OPAL_DECLSPEC void mca_base_event_defer_end(void);
+OPAL_DECLSPEC void mca_base_event_raise_deferrable_internal(mca_base_event_t *event,
+                                                            mca_base_event_source_t *source,
+                                                            void *obj_handle, const void *data);
+
+/** Like mca_base_event_raise_bound(), but the event may be delivered at the end
+    of the enclosing defer scope.  Only for events whose payload is
+    self-contained: a tool must not need the producer's state at delivery. */
+static inline void mca_base_event_raise_bound_deferrable(mca_base_event_t *event,
+                                                         mca_base_event_source_t *source,
+                                                         void *obj_handle, const void *data)
+{
+    if (OPAL_LIKELY(!mca_base_event_active(event))) {
+        return;
+    }
+    mca_base_event_raise_deferrable_internal(event, source, obj_handle, data);
+}
+
+/****************************************************************************
  * Handle / callback / dropped-handler management (Phase 2).
  ****************************************************************************/
 OPAL_DECLSPEC int mca_base_event_handle_alloc(int event_index, void *obj_handle, opal_info_t *info,

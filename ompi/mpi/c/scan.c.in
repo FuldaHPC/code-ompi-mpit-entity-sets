@@ -29,6 +29,7 @@
 #include <stdio.h>
 
 #include "ompi/mpi/c/bindings.h"
+#include "opal/mca/base/mca_base_event.h"
 #include "ompi/runtime/params.h"
 #include "ompi/communicator/communicator.h"
 #include "ompi/errhandler/errhandler.h"
@@ -108,9 +109,11 @@ PROTOTYPE ERROR_CLASS scan(BUFFER_CONST sendbuf, BUFFER_OUT recvbuf, COUNT count
     /* Call the coll component to actually perform the allgather */
 
     OBJ_RETAIN(op);
+    mca_base_event_defer_begin();
     err = comm->c_coll->coll_scan(sendbuf, recvbuf, count,
                                  datatype, op, comm,
                                  comm->c_coll->coll_scan_module);
+    mca_base_event_defer_end();
     OBJ_RELEASE(op);
     OMPI_ERRHANDLER_RETURN(err, comm, err, FUNC_NAME);
 }

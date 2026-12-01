@@ -26,7 +26,10 @@
  * start and complete event of one request carry the same token.
  *
  * A negative tag marks a message that Open MPI sends internally on behalf of
- * a collective operation.
+ * a collective operation.  Inside a blocking collective, the events of these
+ * messages are delivered when the collective returns, with the timestamps of
+ * their occurrence, so that the callbacks do not lengthen its critical path
+ * (mca_base_event_raise_bound_deferrable).
  *
  * The ob1 specific events (pml_ob1_*) remain available for tools that want
  * the matching-engine detail; these four are what a tool needs to account
@@ -169,7 +172,12 @@ static inline void mca_pml_base_event_raise_start(int which, ompi_communicator_t
                                           .peer_world = mca_pml_base_event_peer_world(comm, peer),
                                           .tag = tag,
                                           .flags = flags};
-    mca_base_event_raise_bound(mca_pml_base_event[which], NULL, comm, &payload);
+    if (MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
+        /* on the critical path of a collective: delivered at its end */
+        mca_base_event_raise_bound_deferrable(mca_pml_base_event[which], NULL, comm, &payload);
+    } else {
+        mca_base_event_raise_bound(mca_pml_base_event[which], NULL, comm, &payload);
+    }
 }
 
 /* which: MCA_PML_BASE_EVENT_SEND_COMPLETE or MCA_PML_BASE_EVENT_RECV_COMPLETE */
@@ -194,7 +202,11 @@ static inline void mca_pml_base_event_raise_complete(int which, ompi_communicato
                                              .peer_world = mca_pml_base_event_peer_world(comm, peer),
                                              .tag = tag,
                                              .flags = flags};
-    mca_base_event_raise_bound(mca_pml_base_event[which], NULL, comm, &payload);
+    if (MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
+        mca_base_event_raise_bound_deferrable(mca_pml_base_event[which], NULL, comm, &payload);
+    } else {
+        mca_base_event_raise_bound(mca_pml_base_event[which], NULL, comm, &payload);
+    }
 }
 
 END_C_DECLS

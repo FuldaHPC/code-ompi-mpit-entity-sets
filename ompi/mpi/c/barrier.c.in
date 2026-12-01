@@ -25,6 +25,7 @@
 #include <stdio.h>
 
 #include "ompi/mpi/c/bindings.h"
+#include "opal/mca/base/mca_base_event.h"
 #include "ompi/runtime/params.h"
 #include "ompi/communicator/communicator.h"
 #include "ompi/errhandler/errhandler.h"
@@ -66,7 +67,9 @@ PROTOTYPE ERROR_CLASS barrier(COMM comm)
 
   if (OMPI_COMM_IS_INTRA(comm)) {
     if (ompi_comm_size(comm) > 1) {
+      mca_base_event_defer_begin();
       err = comm->c_coll->coll_barrier(comm, comm->c_coll->coll_barrier_module);
+      mca_base_event_defer_end();
     }
   }
 
@@ -74,7 +77,9 @@ PROTOTYPE ERROR_CLASS barrier(COMM comm)
      there's always at least 2 processes in an intercommunicator. */
 
   else {
+      mca_base_event_defer_begin();
       err = comm->c_coll->coll_barrier(comm, comm->c_coll->coll_barrier_module);
+      mca_base_event_defer_end();
   }
 
   /* All done */
