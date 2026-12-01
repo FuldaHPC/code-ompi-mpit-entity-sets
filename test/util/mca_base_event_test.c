@@ -375,6 +375,27 @@ int main(int argc, char *argv[])
             check("deferred: overflow keeps the order", ok && cap + 5 == dfr_n);
         }
 
+        /* An event delivered at once does not overtake deferred ones: callbacks see
+           the events of a source in the order raised. */
+        cb_fired = 0;
+        dfr_n = 0;
+        mca_base_event_defer_begin();
+        for (i = 0; i < 2; ++i) {
+            v = 200 + i;
+            memcpy(buf, &v, sizeof(v));
+            mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
+        }
+        v = 300;
+        memcpy(buf, &v, sizeof(v));
+        mca_base_event_raise_internal(event, source, NULL, buf, MCA_BASE_EVENT_CB_REQUIRE_NONE);
+        check("deferred: an immediate event first delivers the deferred ones",
+              3 == cb_fired && 3 == dfr_n && 200 == dfr_log[0] && 201 == dfr_log[1] && 300 == dfr_log[2]);
+        v = 202;
+        memcpy(buf, &v, sizeof(v));
+        mca_base_event_raise_bound_deferrable(event, NULL, NULL, buf);
+        mca_base_event_defer_end();
+        check("deferred: still deferred after such a flush", 4 == cb_fired && 202 == dfr_log[3]);
+
         /* An unbalanced end is harmless. */
         cb_fired = 0;
         mca_base_event_defer_end();

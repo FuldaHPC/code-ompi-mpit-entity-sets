@@ -1455,13 +1455,6 @@ static void raise_dispatch(mca_base_event_t *event, mca_base_event_source_t *sou
     --dispatch_depth;
 }
 
-void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_source_t *source,
-                                   void *obj_handle, const void *data,
-                                   mca_base_event_cb_safety_t context)
-{
-    raise_dispatch(event, source, obj_handle, data, context, NULL);
-}
-
 /* ======================================================================== */
 /* Deferred delivery (see mca_base_event.h)                                  */
 /* ======================================================================== */
@@ -1556,6 +1549,19 @@ static void defer_flush(defer_buf_t *b)
     defer_flushing = false;
 }
 
+void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_source_t *source,
+                                   void *obj_handle, const void *data,
+                                   mca_base_event_cb_safety_t context)
+{
+    /* An event delivered at once must not overtake events deferred before it:
+       callbacks of one source see its events in the order raised.  The deferred
+       ones go first (not while a flush is delivering, whose callbacks may raise). */
+    if (OPAL_UNLIKELY(NULL != defer_buf && 0 != defer_buf->n && !defer_flushing)) {
+        defer_flush(defer_buf);
+    }
+    raise_dispatch(event, source, obj_handle, data, context, NULL);
+}
+
 void mca_base_event_defer_begin(void)
 {
     ++defer_depth;
@@ -1580,7 +1586,8 @@ void mca_base_event_raise_deferrable_internal(mca_base_event_t *event,
 
     if (0 == defer_depth || defer_flushing || event->data_extent > MCA_BASE_EVENT_DEFER_PAYLOAD
         || (NULL == b && NULL == (b = defer_buf_create()))) {
-        raise_dispatch(event, source, obj_handle, data, MCA_BASE_EVENT_CB_REQUIRE_NONE, NULL);
+        /* delivered at once, after anything deferred before it */
+        mca_base_event_raise_internal(event, source, obj_handle, data, MCA_BASE_EVENT_CB_REQUIRE_NONE);
         return;
     }
 
