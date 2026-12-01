@@ -1523,7 +1523,7 @@ static defer_buf_t *defer_buf_create(void)
     }
     b->n = 0;
     b->cap = cap;
-    if (OPAL_SUCCESS != opal_tsd_setspecific(defer_key, b)) {
+    if (OPAL_SUCCESS != opal_tsd_set(defer_key, b)) {
         free(b);
         return NULL;
     }
@@ -1534,7 +1534,7 @@ static defer_buf_t *defer_buf_create(void)
 static void defer_buf_release_own(void)
 {
     if (NULL != defer_buf) {
-        (void) opal_tsd_setspecific(defer_key, NULL);
+        (void) opal_tsd_set(defer_key, NULL);
         free(defer_buf);
         defer_buf = NULL;
     }
