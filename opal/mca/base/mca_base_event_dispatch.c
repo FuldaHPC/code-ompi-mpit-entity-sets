@@ -34,6 +34,16 @@
 #include "opal/mca/threads/thread_usage.h"
 #include "opal/util/clock_gettime.h"
 
+#if defined(__x86_64__)
+#    include <cpuid.h>
+#    include <x86intrin.h>
+#    define MCA_BASE_EVENT_FAST_CLOCK 1
+#elif defined(__aarch64__)
+#    define MCA_BASE_EVENT_FAST_CLOCK 1
+#else
+#    define MCA_BASE_EVENT_FAST_CLOCK 0
+#endif
+
 /* OMPI-installed debug hook (sec. 5.10); NULL until/unless installed. */
 void (*mca_base_event_debug_raise_check_fn)(void) = NULL;
 
@@ -57,6 +67,16 @@ static bool             pool_created = false;
 
 static struct timespec  clock_origin;
 static bool             clock_origin_set = false;
+
+/* Fast default clock (see fast_clock_calibrate_locked): the CPU's tick counter,
+   converted with a factor calibrated against opal_clock_gettime at first
+   attach.  NULL-clock sources only; off when unsupported or when the MCA
+   parameter mca_base_event_fast_clock is 0. */
+static bool                     fast_clock_on = false;
+static uint64_t                 fast_tick0 __opal_attribute_unused__ = 0;   /* tick counter at calibration */
+static uint64_t                 fast_mult __opal_attribute_unused__ = 0;    /* ns per tick, 32.32 fixed point */
+static opal_count_t             fast_base_ns __opal_attribute_unused__ = 0; /* ns since clock_origin at calibration */
+static opal_thread_local opal_count_t fast_last __opal_attribute_unused__ = 0;
 
 /* --- Live-registration table + generation (sec. 5.10) -------------------- */
 
@@ -99,6 +119,107 @@ opal_count_t mca_base_event_saturate_to(int64_t value, int64_t ceiling)
 /* Timestamps (sec. 5.11)                                                    */
 /* ======================================================================== */
 
+#if MCA_BASE_EVENT_FAST_CLOCK
+__extension__ typedef unsigned __int128 fast_u128;
+
+static inline uint64_t fast_ticks(void)
+{
+#    if defined(__x86_64__)
+    return __rdtsc();
+#    else
+    uint64_t v;
+    __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(v));
+    return v;
+#    endif
+}
+
+/* Is the tick counter usable as a clock?  x86: only if it is invariant (runs at
+   a constant rate in all power states, synchronized across the cores of a node);
+   the architected counter of aarch64 always is. */
+static bool fast_ticks_usable(void)
+{
+#    if defined(__x86_64__)
+    unsigned int a, b, c, d;
+    return __get_cpuid(0x80000007, &a, &b, &c, &d) && (d & (1u << 8));
+#    else
+    return true;
+#    endif
+}
+
+/* Nanoseconds since clock_origin, from the tick counter: one counter read, one
+   multiplication, no atomic operation.  The result never decreases within a
+   thread; across threads the (synchronized) counter keeps the events of a
+   source in time order. */
+static inline opal_count_t fast_timestamp(void)
+{
+    int64_t d = (int64_t) (fast_ticks() - fast_tick0);
+    opal_count_t ts;
+
+    if (d < 0) {
+        d = 0;
+    }
+    ts = fast_base_ns + (opal_count_t) (((fast_u128) (uint64_t) d * fast_mult) >> 32);
+    if (ts < fast_last) {
+        ts = fast_last;
+    } else {
+        fast_last = ts;
+    }
+    return ts;
+}
+
+/* Calibrate the tick counter against opal_clock_gettime over 2 ms.  Caller holds
+   the lock; clock_origin is set. */
+static void fast_clock_calibrate_locked(void)
+{
+    struct timespec a, b;
+    uint64_t t0, t1;
+    int64_t dns;
+
+    fast_clock_on = false;
+    if (!mca_base_event_fast_clock || !fast_ticks_usable()) {
+        return;
+    }
+    opal_clock_gettime(&a);
+    t0 = fast_ticks();
+    do {
+        opal_clock_gettime(&b);
+        dns = (int64_t) (b.tv_sec - a.tv_sec) * 1000000000 + (int64_t) (b.tv_nsec - a.tv_nsec);
+    } while (dns < 2000000);
+    t1 = fast_ticks();
+    if (t1 <= t0) {
+        return;
+    }
+    fast_mult = (((uint64_t) dns) << 32) / (t1 - t0);
+    if (0 == fast_mult) {
+        return;
+    }
+    fast_tick0 = t1;
+    fast_base_ns = (opal_count_t) (b.tv_sec - clock_origin.tv_sec) * 1000000000
+                   + (opal_count_t) (b.tv_nsec - clock_origin.tv_nsec);
+    fast_clock_on = true;
+}
+#else
+static inline opal_count_t fast_timestamp(void)
+{
+    return 0;
+}
+static void fast_clock_calibrate_locked(void)
+{
+    fast_clock_on = false;
+}
+#endif
+
+/* Capture the clock origin (and calibrate the fast clock) once.  Caller holds
+   the lock. */
+static void clock_init_locked(void)
+{
+    if (!clock_origin_set) {
+        opal_clock_gettime(&clock_origin);
+        clock_origin_set = true;
+        fast_clock_calibrate_locked();
+    }
+}
+
 /* Default clock: nanoseconds since the lazily-captured origin, integer math.
    Matches the MPI_Wtime backend (opal_clock_gettime). */
 static opal_count_t default_timestamp(void)
@@ -119,6 +240,8 @@ static opal_count_t source_timestamp(mca_base_event_source_t *source)
 
     if (NULL != source->get_timestamp) {
         ts = source->get_timestamp(source->ctx);
+    } else if (OPAL_LIKELY(fast_clock_on)) {
+        return fast_timestamp();   /* already in order: no cross-thread update */
     } else {
         ts = default_timestamp();
     }
@@ -166,10 +289,7 @@ int mca_base_event_source_get_timestamp(int source_index, opal_count_t *timestam
        timestamp in the wrong epoch. */
     if (NULL == source->get_timestamp) {
         opal_mutex_lock(&mca_base_event_lock);
-        if (!clock_origin_set) {
-            opal_clock_gettime(&clock_origin);
-            clock_origin_set = true;
-        }
+        clock_init_locked();
         opal_mutex_unlock(&mca_base_event_lock);
     }
 
@@ -215,6 +335,7 @@ static void dispatch_finalize(void)
        handle_alloc fails with no handles actually live. */
     live_registration_count = 0;
     clock_origin_set = false;
+    fast_clock_on = false;
 
     opal_mutex_unlock(&mca_base_event_lock);
 }
@@ -225,10 +346,7 @@ static int ensure_dispatch_state(void)
 {
     int rc, pool_max;
 
-    if (!clock_origin_set) {
-        opal_clock_gettime(&clock_origin);
-        clock_origin_set = true;
-    }
+    clock_init_locked();
 
     if (!live_table_created) {
         OBJ_CONSTRUCT(&live_registrations, opal_hash_table_t);

@@ -432,6 +432,7 @@ OPAL_DECLSPEC extern opal_mutex_t mca_base_event_lock;
 OPAL_DECLSPEC extern int mca_base_event_pool_size;
 OPAL_DECLSPEC extern int mca_base_event_pool_max;
 OPAL_DECLSPEC extern int mca_base_event_max_registrations;
+OPAL_DECLSPEC extern int mca_base_event_fast_clock;
 
 /** The dispatch TU registers a teardown function here (when it lazily creates
     the instance pool) so the core finalize can tear it down without a static

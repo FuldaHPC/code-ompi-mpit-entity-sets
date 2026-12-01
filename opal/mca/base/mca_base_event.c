@@ -46,6 +46,7 @@ opal_mutex_t mca_base_event_lock = OPAL_MUTEX_STATIC_INIT;
 int mca_base_event_pool_size = 8;
 int mca_base_event_pool_max = 256;
 int mca_base_event_max_registrations = 1024;
+int mca_base_event_fast_clock = 1;
 
 /* The dispatch TU registers its pool-teardown function here when it lazily
    creates the instance pool, so finalize can tear it down without the core TU
@@ -102,6 +103,12 @@ int mca_base_event_init(void)
                                      "per process; allocation past this fails (DoS guard)",
                                      MCA_BASE_VAR_TYPE_INT, NULL, 0, 0, OPAL_INFO_LVL_9,
                                      MCA_BASE_VAR_SCOPE_LOCAL, &mca_base_event_max_registrations);
+        (void) mca_base_var_register("opal", "mca", "base", "event_fast_clock",
+                                     "Timestamp MPI_T events with the CPU's tick counter instead of "
+                                     "clock_gettime (about 10 instead of 30 ns per event; used only if "
+                                     "the counter is invariant); 0 always uses clock_gettime",
+                                     MCA_BASE_VAR_TYPE_INT, NULL, 0, 0, OPAL_INFO_LVL_9,
+                                     MCA_BASE_VAR_SCOPE_LOCAL, &mca_base_event_fast_clock);
 
         /* Read-only cvars exposing the live registry counts (bound to the
            counters, so a tool reads the current value). */

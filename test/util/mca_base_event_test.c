@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "opal/mca/base/mca_base_event.h"
 #include "opal/mca/base/mca_base_pvar.h" /* MCA_BASE_VAR_BIND_NO_OBJECT */
@@ -313,6 +314,36 @@ int main(int argc, char *argv[])
     check("cb_safety == raise context (NONE)", MCA_BASE_EVENT_CB_REQUIRE_NONE == cb_safety_seen);
     check("event_get_source", src_index == cb_source_index);
     check("timestamp is non-negative", cb_timestamp >= 0);
+
+    /* --- Default clock (the tick counter where usable): never decreases, and runs
+       at the rate of clock_gettime. */
+    {
+        opal_count_t prev = 0, now = 0, t_first = 0, t_last = 0;
+        struct timespec c0, c1;
+        int mono = 1;
+        long elapsed_ns;
+
+        (void) mca_base_event_source_get_timestamp(src_index, &prev);
+        t_first = prev;
+        clock_gettime(CLOCK_MONOTONIC, &c0);
+        do {
+            for (i = 0; i < 1000; ++i) {
+                (void) mca_base_event_source_get_timestamp(src_index, &now);
+                mono = mono && now >= prev;
+                prev = now;
+            }
+            clock_gettime(CLOCK_MONOTONIC, &c1);
+            elapsed_ns = (c1.tv_sec - c0.tv_sec) * 1000000000L + (c1.tv_nsec - c0.tv_nsec);
+        } while (elapsed_ns < 100000000L);   /* 100 ms */
+        t_last = now;
+        check("default clock never decreases", mono);
+        {
+            long dts = (long) (t_last - t_first);
+            long diff = dts > elapsed_ns ? dts - elapsed_ns : elapsed_ns - dts;
+            check("default clock runs at the rate of clock_gettime (within 1 %)",
+                  diff < elapsed_ns / 100 + 50000);
+        }
+    }
 
     /* --- Drop accounting + dropped-handler flush before next delivery. */
     rc = mca_base_event_set_dropped_handler(reg, dropped_cb, NULL, NULL);
