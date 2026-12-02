@@ -1,13 +1,13 @@
 # Open MPI
 
-> **This is a fork of Open MPI with request-centric MPI_T event sets.**
-> The branch `mpit/event-sets` adds request lifecycle and state events, a
+> **This is a fork of Open MPI with request-centric MPI_T entity sets.**
+> The branch `mpit/entity-sets` adds request lifecycle and state events, a
 > point-to-point envelope with a parent token, a collective
 > algorithm-selection event, request-bound performance variables, and a
 > cheaper event delivery path. What was added, how to build it, and how to
 > run the tests and the evaluation is described in
-> [README-MPIT-EVENT-SETS.md](README-MPIT-EVENT-SETS.md). The evaluated
-> state is the tag `mpit-event-sets-eval-1`. Everything below is the
+> [README-MPIT-ENTITY-SETS.md](README-MPIT-ENTITY-SETS.md). The evaluated
+> state is the tag `mpit-entity-sets-eval-1`. Everything below is the
 > unchanged README of Open MPI.
 
 [The Open MPI Project](https://www.open-mpi.org/) is an open source

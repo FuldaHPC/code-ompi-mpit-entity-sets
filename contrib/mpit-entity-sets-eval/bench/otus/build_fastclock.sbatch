@@ -9,7 +9,7 @@
 #SBATCH --mem=200G
 #SBATCH -t 02:00:00
 #SBATCH -o slurm-%x-%j.out
-# Timestamps from the CPU tick counter (branch mpit/event-fastclock, on top of lf):
+# Timestamps from the CPU tick counter (branch mpit/entity-fastclock, commit 29ea663d31, on top of lf):
 # release build -> install/fastclock, debug build -> install/fastclock-dbg; unit test, MPI_T suite (ob1, ucx),
 # and a comparison with lf: same event counts and the same attribution with the tool.
 # Fails (exit 1) if a build or a test fails, so that the dependent measurement does not start.
@@ -28,7 +28,7 @@ build() {   # build <name> <extra configure args>
 }
 for n in fastclock fastclock-dbg; do
   t=/dev/shm/mpit-$n-$SLURM_JOB_ID; rm -rf $t
-  git -C $SRC worktree add -f --detach $t mpit/event-fastclock >/dev/null && git -C $t submodule update --init --recursive -q
+  git -C $SRC worktree add -f --detach $t 29ea663d31 >/dev/null && git -C $t submodule update --init --recursive -q
 done
 build fastclock & p1=$!; build fastclock-dbg --enable-debug & p2=$!
 wait $p1; r1=$?; wait $p2; r2=$?

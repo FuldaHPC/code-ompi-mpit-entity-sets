@@ -119,8 +119,8 @@ contrib/build-mca-comps-outside-of-tree/btl_tcp2_config.h.in
 contrib/build-mca-comps-outside-of-tree/config
 contrib/build-mca-comps-outside-of-tree/aclocal.m4
 contrib/dist/linux/compile_debian_mlnx_example
-contrib/mpit-event-sets-eval/bench/tool/libmpitlite.so
-contrib/mpit-event-sets-eval/bench/analysis/__pycache__/
+contrib/mpit-entity-sets-eval/bench/tool/libmpitlite.so
+contrib/mpit-entity-sets-eval/bench/analysis/__pycache__/
 contrib/dist/mofed/compile_debian_mlnx_example
 contrib/dist/mofed/debian/changelog
 contrib/dist/mofed/debian/control

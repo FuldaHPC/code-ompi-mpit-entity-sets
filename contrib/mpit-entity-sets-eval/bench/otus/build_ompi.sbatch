@@ -7,7 +7,7 @@
 #SBATCH --exclusive
 #SBATCH -t 02:00:00
 #SBATCH -o slurm-%x-%j.out
-# Builds upstream main at the fork point ("base") and the event-set branch ("sets") with identical options,
+# Builds upstream main at the fork point ("base") and the first version of the sets ("sets", branch mpit/request-entity-pvars, commit 10af6564c6) with identical options,
 # in node-local /tmp, and installs them to $EVAL/install/{base,sets}.
 set -euo pipefail
 source $MPIT_EVAL/bench/otus/env.sh
@@ -26,12 +26,12 @@ build() {   # build <name> <git rev>
 }
 date
 # worktrees one after the other (git locks), builds in parallel
-for nr in base:89b41f785f sets:mpit/request-events-pvars; do
+for nr in base:89b41f785f sets:10af6564c6; do
   t=/tmp/mpit-${nr%%:*}-$SLURM_JOB_ID; rm -rf "$t"
   git -C $SRC worktree add -f --detach "$t" "${nr#*:}" >/dev/null
   git -C "$t" submodule update --init --recursive -q
 done
 build base 89b41f785f &
-build sets mpit/request-events-pvars &
+build sets 10af6564c6 &
 wait
 date
