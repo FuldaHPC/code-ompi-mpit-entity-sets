@@ -6,8 +6,10 @@ that caused them, and see when the request was created, started, completed and f
 Following the MPI Forum's tools working group, variables and events are called *entities*, and a named group of
 entities with defined semantics an *entity set*.
 The code is on the branch `mpit/entity-sets`. The tag `mpit-entity-sets-eval-1` (same commit as the older tag
-`mpit-event-sets-eval-1`) marks the state of the library that the measurements were made with; afterwards only
-documentation and the measurement scripts were added. The programs and scripts for the measurements are in
+`mpit-event-sets-eval-1`) marks the state of the library that the measurements were made with, based on Open MPI
+main of 2026-11-11 (`89b41f785f`). The branch has since been synchronized with Open MPI main of 2026-12-01
+(`a7be05b316`); the library's MPI_T unit test, `make check` with ob1 and UCX, and the multi-process tests pass on
+both states. The programs and scripts for the measurements are in
 `contrib/mpit-entity-sets-eval/` (see "Reproducing the evaluation").
 
 `main` of this fork is unchanged upstream. Everything below refers to `mpit/entity-sets`.
