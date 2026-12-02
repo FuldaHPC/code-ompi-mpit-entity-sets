@@ -250,9 +250,13 @@ ompi/test/t/mpi_t_event_world
 ompi/test/t/mpi_t_level_no_downgrade
 ompi/test/t/mpi_t_level_pinning
 ompi/test/t/mpi_t_lifecycle
+ompi/test/t/mpi_t_lock_order
 ompi/test/t/mpi_t_outlives_mpi
+ompi/test/t/mpi_t_pvar_after_finalize
 ompi/test/t/mpi_t_pvar_monitoring
+ompi/test/t/mpi_t_read_vs_init
 ompi/test/t/mpi_t_repeated_sessions
+ompi/test/t/mpi_t_session_free_race
 ompi/test/t/mpi_t_sessions
 ompi/test/t/mpi_t_stress
 ompi/test/t/mpi_t_var_index
@@ -426,6 +430,7 @@ test/simple/concurrent_spawn
 test/simple/connect
 test/simple/crisscross
 test/simple/delayed_abort
+test/simple/ft_intercomm
 test/simple/hello_barrier
 test/simple/hello_nodename
 test/simple/hello_output
@@ -473,6 +478,8 @@ test/simple/server_port_name.txt
 test/simple/singleton_client_server
 test/simple/intercomm_create
 test/simple/create_from_group_first_msg
+test/simple/session_osc_rma
+test/simple/spawn_osc_rma
 test/simple/spawn_tree
 test/simple/init-exit77
 test/simple/mpi_info
@@ -582,6 +589,8 @@ test/mpi/environment/hw_resource_info
 test/util/aaa
 test/util/test_session_dir_out
 test/util/mca_base_event_test
+test/util/mca_base_pvar_test
+test/util/mca_base_tool_lock_test
 test/util/opal_os_path
 test/util/opal_argv
 test/util/opal_os_create_dirpath
@@ -612,6 +621,7 @@ test/util/opal_few
 test/util/opal_getcwd
 test/util/opal_info
 test/util/opal_info_subscriber
+test/util/opal_info_support
 test/util/opal_keyval_parse
 test/util/opal_malloc
 test/util/opal_net

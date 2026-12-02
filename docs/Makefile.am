@@ -32,6 +32,19 @@ OUTDIR             = _build
 SPHINX_CONFIG      = $(srcdir)/conf.py
 SPHINX_OPTS       ?= -W --keep-going -j auto
 
+# Environment variables that docs/conf.py reads to learn how Open MPI
+# was configured (e.g., whether the embedded copies of the support
+# libraries are being used).
+SPHINX_ENV = \
+        OMPI_TOP_SRCDIR="$(top_srcdir)" \
+        OMPI_DOCDIR="$(docdir)" \
+        OPAL_PMIX_DOCS_URL_BASE="$(OPAL_PMIX_DOCS_URL_BASE)" \
+        OPAL_USING_INTERNAL_PMIX="$(OPAL_USING_INTERNAL_PMIX)" \
+        OMPI_PRRTE_DOCS_URL_BASE="$(OMPI_PRRTE_DOCS_URL_BASE)" \
+        OMPI_USING_INTERNAL_PRRTE="$(OMPI_USING_INTERNAL_PRRTE)" \
+        OPAL_USING_INTERNAL_HWLOC="$(OPAL_USING_INTERNAL_HWLOC)" \
+        OPAL_USING_INTERNAL_LIBEVENT="$(OPAL_USING_INTERNAL_LIBEVENT)"
+
 # Note: it is significantly more convenient to list all the source
 # files here using wildcards (vs. listing every single .rst file).
 # However, it is necessary to list $(srcdir) when using wildcards.
@@ -1094,7 +1107,7 @@ $(SENTINEL_OMPI_MAN3_BINDING): $(builddir)/man-openmpi/man3/bindings
 $(SENTINEL_OMPI_MAN3_BINDING): generate-mpi-man3-bindings.py
 $(SENTINEL_OMPI_MAN3_BINDING): ompi_docs_common.py
 $(SENTINEL_OMPI_MAN3_BINDING): mpi-standard-apis.json
-	$(OMPI_V_GEN) $(PYTHON3) $(srcdir)/generate-mpi-man3-bindings.py \
+	$(OMPI_V_GEN) $(PYTHON) $(srcdir)/generate-mpi-man3-bindings.py \
 		--srcdir $(srcdir) --builddir $(builddir)
 
 # Generate the LLM-friendly artifacts into the build-tree staging
@@ -1112,13 +1125,13 @@ $(SENTINEL_OMPI_LLM): llms-src/openmpi-mpi-api.schema.json
 $(SENTINEL_OMPI_LLM): llms-src/openmpi-docs-manifest.schema.json
 $(SENTINEL_OMPI_LLM): $(RST_SOURCE_FILES)
 $(SENTINEL_OMPI_LLM): $(SENTINEL_OMPI_MAN3_BINDING)
-	$(OMPI_V_GEN) $(PYTHON3) $(srcdir)/generate-llm-docs.py \
+	$(OMPI_V_GEN) $(PYTHON) $(srcdir)/generate-llm-docs.py \
 		--srcdir $(srcdir) --builddir $(builddir)
 	@touch $@
 
 $(CODE_OF_CONDUCT_RST): $(top_srcdir)/.github/CODE_OF_CONDUCT.md
 $(CODE_OF_CONDUCT_RST): generate-code-of-conduct-rst.py
-	$(OMPI_V_GEN) $(PYTHON3) $(srcdir)/generate-code-of-conduct-rst.py \
+	$(OMPI_V_GEN) $(PYTHON) $(srcdir)/generate-code-of-conduct-rst.py \
 		--input $(top_srcdir)/.github/CODE_OF_CONDUCT.md --output $@
 
 $(ALL_MAN_BUILT): $(builddir)/prrte-rst-content
@@ -1184,28 +1197,18 @@ $(ALL_MAN_BUILT):
 	copied_dir=`basename $(OMPI_PRRTE_RST_CONTENT_DIR)`; \
 	chmod -R u+w "$(builddir)/$$copied_dir"
 	$(OMPI_V_SPHINX_HTML) \
-	    OMPI_TOP_SRCDIR="$(top_srcdir)" \
-	    OMPI_DOCDIR="$(docdir)" \
-	    OPAL_PMIX_DOCS_URL_BASE="$(OPAL_PMIX_DOCS_URL_BASE)" \
-	    OPAL_USING_INTERNAL_PMIX="$(OPAL_USING_INTERNAL_PMIX)" \
-	    OMPI_PRRTE_DOCS_URL_BASE="$(OMPI_PRRTE_DOCS_URL_BASE)" \
-	    OMPI_USING_INTERNAL_PRRTE="$(OMPI_USING_INTERNAL_PRRTE)" \
+	    $(SPHINX_ENV) \
 	    OMPI_LLM_BUILDDIR="$(builddir)" \
 	    $(SPHINX_BUILD) -M html "$(builddir)" "$(OUTDIR)" $(SPHINX_OPTS)
 	$(OMPI_V_SPHINX_HTML) \
-	    OMPI_TOP_SRCDIR="$(top_srcdir)" \
-	    OMPI_DOCDIR="$(docdir)" \
-	    OPAL_PMIX_DOCS_URL_BASE="$(OPAL_PMIX_DOCS_URL_BASE)" \
-	    OPAL_USING_INTERNAL_PMIX="$(OPAL_USING_INTERNAL_PMIX)" \
-	    OMPI_PRRTE_DOCS_URL_BASE="$(OMPI_PRRTE_DOCS_URL_BASE)" \
-	    OMPI_USING_INTERNAL_PRRTE="$(OMPI_USING_INTERNAL_PRRTE)" \
+	    $(SPHINX_ENV) \
 	    $(SPHINX_BUILD) -M man "$(builddir)" "$(OUTDIR)" $(SPHINX_OPTS)
 
 # A useful rule to invoke manually to ensure that all of the external
 # HTML links we have are valid.  Running this rule requires
 # connectivity to the general internet.
 linkcheck:
-	$(SPHINX_BUILD) -M linkcheck "$(builddir)" "$(OUTDIR)" $(SPHINX_OPTS)
+	$(SPHINX_ENV) $(SPHINX_BUILD) -M linkcheck "$(builddir)" "$(OUTDIR)" $(SPHINX_OPTS)
 
 .PHONY: linkcheck
 
@@ -1224,14 +1227,14 @@ linkcheck:
 # always present (a missing/failed generation now fails the check loudly rather
 # than being silently skipped).
 check-local: $(SENTINEL_OMPI_LLM)
-	@$(PYTHON3) $(srcdir)/validate-llm-docs.py \
+	@$(PYTHON) $(srcdir)/validate-llm-docs.py \
 	    --srcdir $(srcdir) --llms-dir $(builddir)/llms-build/llms \
 	    --samples $(srcdir)/../specs/llms-friendly-docs/sample-records.jsonl && \
 	rm -rf $(builddir)/llms-det-a $(builddir)/llms-det-b && \
-	SOURCE_DATE_EPOCH=1700000000 $(PYTHON3) $(srcdir)/generate-llm-docs.py \
+	SOURCE_DATE_EPOCH=1700000000 $(PYTHON) $(srcdir)/generate-llm-docs.py \
 	    --srcdir $(srcdir) --builddir $(builddir) \
 	    --outdir $(builddir)/llms-det-a > /dev/null && \
-	SOURCE_DATE_EPOCH=1700000000 $(PYTHON3) $(srcdir)/generate-llm-docs.py \
+	SOURCE_DATE_EPOCH=1700000000 $(PYTHON) $(srcdir)/generate-llm-docs.py \
 	    --srcdir $(srcdir) --builddir $(builddir) \
 	    --outdir $(builddir)/llms-det-b > /dev/null && \
 	if diff -r $(builddir)/llms-det-a $(builddir)/llms-det-b > /dev/null; then \

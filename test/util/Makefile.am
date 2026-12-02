@@ -38,6 +38,8 @@ check_PROGRAMS = \
         opal_json \
         opal_sha256 \
         mca_base_event_test \
+        mca_base_pvar_test \
+        mca_base_tool_lock_test \
 	opal_timer \
 	opal_string_copy \
 	opal_numtostr \
@@ -63,6 +65,7 @@ check_PROGRAMS = \
 	opal_error \
 	opal_if \
 	opal_info \
+	opal_info_support \
 	opal_net \
 	opal_output
 
@@ -170,6 +173,10 @@ opal_info_SOURCES = opal_info.c
 opal_info_LDADD = $(opal_test_ldadd)
 opal_info_DEPENDENCIES = $(opal_test_ldadd)
 
+opal_info_support_SOURCES = opal_info_support.c
+opal_info_support_LDADD = $(opal_test_ldadd)
+opal_info_support_DEPENDENCIES = $(opal_test_ldadd)
+
 opal_net_SOURCES = opal_net.c
 opal_net_LDADD = $(opal_test_ldadd)
 opal_net_DEPENDENCIES = $(opal_test_ldadd)
@@ -219,6 +226,18 @@ mca_base_event_test_LDADD = \
         $(top_builddir)/opal/lib@OPAL_LIB_NAME@.la \
         $(top_builddir)/test/support/libsupport.a
 mca_base_event_test_DEPENDENCIES = $(mca_base_event_test_LDADD)
+
+mca_base_pvar_test_SOURCES = mca_base_pvar_test.c
+mca_base_pvar_test_LDADD = \
+        $(top_builddir)/opal/lib@OPAL_LIB_NAME@.la \
+        $(top_builddir)/test/support/libsupport.a
+mca_base_pvar_test_DEPENDENCIES = $(mca_base_pvar_test_LDADD)
+
+mca_base_tool_lock_test_SOURCES = mca_base_tool_lock_test.c
+mca_base_tool_lock_test_LDADD = \
+        $(top_builddir)/opal/lib@OPAL_LIB_NAME@.la \
+        $(top_builddir)/test/support/libsupport.a
+mca_base_tool_lock_test_DEPENDENCIES = $(mca_base_tool_lock_test_LDADD)
 
 clean-local:
 	rm -f test_session_dir_out test-file opal_path_nfs.out
