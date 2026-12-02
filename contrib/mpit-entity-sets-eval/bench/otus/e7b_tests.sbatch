@@ -15,7 +15,7 @@ set -uo pipefail
 source $MPIT_EVAL/bench/otus/env.sh
 OUT=$EVAL/results/e7b-$SLURM_JOB_ID; mkdir -p $OUT
 T=/dev/shm/mpit-e7b-$SLURM_JOB_ID; P=$EVAL/install/sets-tests; SRC=$EVAL/src/ompi
-git -C $SRC worktree add -f --detach $T mpit/request-events-pvars >/dev/null && git -C $T submodule update --init --recursive -q
+git -C $SRC worktree add -f --detach $T 10af6564c6 >/dev/null && git -C $T submodule update --init --recursive -q
 ( cd $T && ./autogen.pl > autogen.log 2>&1 && ./configure --prefix=$P --with-ucx=$EBROOTUCX --with-pmix=internal \
     --with-hwloc=internal --with-prrte=internal --with-libevent=internal --disable-mpi-fortran --disable-sphinx > configure.log 2>&1 \
   && make -j190 > make.log 2>&1 && make install > install.log 2>&1 && make -C ompi/test/t -j32 check TESTS= > check-build.log 2>&1 ) \

@@ -1,8 +1,8 @@
-# Measurement tools for the MPI_T event sets
+# Measurement tools for the MPI_T entity sets
 
 Programs, job scripts and analysis scripts used to measure what it costs to observe non-blocking MPI operations with
-the MPI_T event sets of this Open MPI fork (branch `mpit/event-sets`; the measured library is the tag
-`mpit-event-sets-eval-1`; see `README-MPIT-EVENT-SETS.md` in the top directory), and to compare it with Score-P.
+the MPI_T entity sets of this Open MPI fork (branch `mpit/entity-sets`; the measured library is the tag
+`mpit-entity-sets-eval-1`; see `README-MPIT-ENTITY-SETS.md` in the top directory), and to compare it with Score-P.
 Only the **performance** is measured here; the correctness tests are part of the library's test suite.
 
 The scripts were written for the Otus cluster of PC2 (2 x AMD EPYC 9655 = 192 cores per node, InfiniBand NDR, Slurm,
@@ -13,7 +13,7 @@ in the `#SBATCH` lines. To use another cluster, change those and nothing else, u
 
 | Path | What |
 |---|---|
-| `bench/tool/mpitlite.c` | minimal PMPI + MPI_T tool (preloaded library); modes `off`, `pmpi`, `nop`, `attr`; selectable event sets; prints per-call and per-event sums at `MPI_Finalize`. All options are documented at the top of the file |
+| `bench/tool/mpitlite.c` | minimal PMPI + MPI_T tool (preloaded library); modes `off`, `pmpi`, `nop`, `attr`; selectable entity sets; prints per-call and per-event sums at `MPI_Finalize`. All options are documented at the top of the file |
 | `bench/micro/` | `evcost.c`: cost per delivered event, one to many threads (E4); `overlap.c`: overlapping non-blocking collectives; the attributed bytes per `Iallreduce` must be identical alone and mixed (E7); `lf_stress.c`: threads raise events while another thread duplicates and frees communicators (tool registers on every new communicator) |
 | `bench/otus/env.sh` | modules, `use_mpi <build>`, workarounds, file-quota guard |
 | `bench/otus/cfg.sh` | `run_cfg`: one measured run for a configuration; `shuffled`: random order of runs |
@@ -26,8 +26,8 @@ in the `#SBATCH` lines. To use another cluster, change those and nothing else, u
 ```sh
 export MPIT_EVAL=$HOME/mpit-eval          # work directory; on Otus a directory of the project file system
 mkdir -p $MPIT_EVAL/src $MPIT_EVAL/install $MPIT_EVAL/results $MPIT_EVAL/logs $MPIT_EVAL/scratch
-git clone -b mpit/event-sets https://github.com/FuldaHPC/code-ompi_edumpi_t.git $MPIT_EVAL/src/ompi
-cp -R $MPIT_EVAL/src/ompi/contrib/mpit-event-sets-eval/bench $MPIT_EVAL/   # the scripts expect $MPIT_EVAL/bench
+git clone -b mpit/entity-sets https://github.com/FuldaHPC/code-ompi-mpit-entity-sets.git $MPIT_EVAL/src/ompi
+cp -R $MPIT_EVAL/src/ompi/contrib/mpit-entity-sets-eval/bench $MPIT_EVAL/   # the scripts expect $MPIT_EVAL/bench
 ```
 
 The build scripts check out the revisions they need from `src/ompi` into temporary worktrees. The scripts are
@@ -50,7 +50,7 @@ Log files are written to the submit directory (`slurm-<job name>-<job id>.out`).
 Build in this order:
 
 1. `build_ompi.sbatch` installs `install/base` (upstream Open MPI at the fork point, commit `89b41f785f`) and
-   `install/sets` (first version of the event sets, branch `mpit/request-events-pvars`, with the upstream dispatch engine).
+   `install/sets` (first version of the entity sets, branch `mpit/request-entity-pvars`, with the upstream dispatch engine).
 2. `build_lf.sbatch` installs `install/lf1` (lock-free delivery only) and `install/lf` (plus no lifetime events for
    internal requests), also with debug builds.
 3. `build_fastclock.sbatch` installs `install/fastclock` (adds the tick-counter clock; this is the final library of the paper)

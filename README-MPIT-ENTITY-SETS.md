@@ -1,17 +1,20 @@
-# MPI_T event sets for observing non-blocking MPI operations
+# MPI_T entity sets for observing non-blocking MPI operations
 
-This fork of Open MPI (development branch, 6.1.0a1) adds *request-centric MPI_T event sets*: events and request-bound
+This fork of Open MPI (development branch, 6.1.0a1) adds *request-centric MPI_T entity sets*: events and request-bound
 performance variables that let a tool attribute the internal messages of a non-blocking collective to the request
 that caused them, and see when the request was created, started, completed and freed.
-The code is on the branch `mpit/event-sets`. The tag `mpit-event-sets-eval-1` marks the state that the
-measurements were made with (this document and nothing else was added afterwards).
-The programs and scripts for the measurements are in a separate repository (see "Reproducing the evaluation").
+Following the MPI Forum's tools working group, variables and events are called *entities*, and a named group of
+entities with defined semantics an *entity set*.
+The code is on the branch `mpit/entity-sets`. The tag `mpit-entity-sets-eval-1` (same commit as the older tag
+`mpit-event-sets-eval-1`) marks the state of the library that the measurements were made with; afterwards only
+documentation and the measurement scripts were added. The programs and scripts for the measurements are in
+`contrib/mpit-entity-sets-eval/` (see "Reproducing the evaluation").
 
-`main` of this fork is unchanged upstream. Everything below refers to `mpit/event-sets`.
+`main` of this fork is unchanged upstream. Everything below refers to `mpit/entity-sets`.
 
 ## What is added
 
-Four sets of events, all registered through the standard MPI_T event interface (MPI-5.0, Sect. 15.3.8):
+Four entity sets; their events are registered through the standard MPI_T events interface (MPI-5.0, Sect. 15.3.8):
 
 | Set | Events | Raised when |
 |---|---|---|
@@ -43,8 +46,8 @@ The changelog entry is in `docs/release-notes/changelog/v6.1.x.rst`.
 Like any Open MPI build from a git clone (see `docs/developers/building-open-mpi.rst`). The evaluation used:
 
 ```sh
-git clone https://github.com/FuldaHPC/code-ompi_edumpi_t.git ompi && cd ompi
-git checkout mpit-event-sets-eval-1      # or the branch mpit/event-sets
+git clone https://github.com/FuldaHPC/code-ompi-mpit-entity-sets.git ompi && cd ompi
+git checkout mpit-entity-sets-eval-1     # or the branch mpit/entity-sets
 git submodule update --init --recursive
 ./autogen.pl
 ./configure --prefix=$PREFIX --with-ucx=$UCX_DIR \
@@ -95,7 +98,7 @@ equal the bytes received.
 ## Using the events
 
 Register a callback on an event with `MPI_T_event_handle_alloc` and read its elements with `MPI_T_event_read`
-or `MPI_T_event_copy`. `contrib/mpit-event-sets-eval/bench/tool/mpitlite.c` is a complete small tool (a PMPI library) that
+or `MPI_T_event_copy`. `contrib/mpit-entity-sets-eval/bench/tool/mpitlite.c` is a complete small tool (a PMPI library) that
 does this. The sequence is:
 
 1. `MPI_T_init_thread`; find the events by name with `MPI_T_event_get_index`.
@@ -106,15 +109,15 @@ does this. The sequence is:
 ## Reproducing the evaluation
 
 The measurement programs, job scripts and analysis scripts are in
-[`contrib/mpit-event-sets-eval/`](contrib/mpit-event-sets-eval/README.md) on this branch. They build this library (tag `mpit-event-sets-eval-1`), the same library without the changes
+[`contrib/mpit-entity-sets-eval/`](contrib/mpit-entity-sets-eval/README.md) on this branch. They build this library (tag `mpit-entity-sets-eval-1`), the same library without the changes
 (`main` at commit `89b41f785f`), the tool, and the benchmarks, and runs the experiments of the paper.
 
 ## Branches
 
 | Branch | Content |
 |---|---|
-| `mpit/event-sets` | the state described here |
-| `mpit/pml-common-events`, `mpit/coll-events`, `mpit/coll-nbc-events`, `mpit/request-events-pvars`, `mpit/event-dispatch-lockfree`, `mpit/event-fastclock` | the same work in the order it was developed; each contains its predecessors |
-| `mpit/event-defer` | an experiment (deferred delivery inside blocking collectives) that did not pay off; not part of the evaluated library |
+| `mpit/entity-sets` | the state described here |
+| `mpit/pml-common-events`, `mpit/coll-events`, `mpit/coll-nbc-events`, `mpit/request-entity-pvars`, `mpit/entity-dispatch-lockfree`, `mpit/entity-fastclock` | the same work in the order it was developed; each contains its predecessors |
+| `mpit/entity-defer` | an experiment (deferred delivery inside blocking collectives) that did not pay off; not part of the evaluated library |
 
 License: that of Open MPI (`LICENSE`).

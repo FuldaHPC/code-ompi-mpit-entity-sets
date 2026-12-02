@@ -9,7 +9,7 @@
 #SBATCH --mem=200G
 #SBATCH -t 02:00:00
 #SBATCH -o slurm-%x-%j.out
-# Lock-free dispatch (branch mpit/event-dispatch-lockfree): release build -> install/lf (measurements),
+# Lock-free dispatch (branch mpit/entity-dispatch-lockfree, commit 255d64d7ff): release build -> install/lf (measurements),
 # debug build -> install/lf-dbg; tests: test/util (event engine unit test), ompi/test/t (MPI_T suite), multi-threaded stress.
 set -uo pipefail
 source $MPIT_EVAL/bench/otus/env.sh
@@ -24,7 +24,7 @@ build() {   # build <name> <extra configure args>
     || { echo "BUILD FAILED: $name"; grep -B2 -A6 -E "error:" $t/make.log | head -60; tail -20 $t/configure.log; return 1; }
 }
 # lf1: lock-free dispatch only (5373711caa); lf: plus no lifetime events for internal requests (branch tip)
-for nr in lf1:5373711caa lf:mpit/event-dispatch-lockfree lf-dbg:mpit/event-dispatch-lockfree; do
+for nr in lf1:5373711caa lf:255d64d7ff lf-dbg:255d64d7ff; do
   n=${nr%%:*}; t=/dev/shm/mpit-$n-$SLURM_JOB_ID; rm -rf $t
   git -C $SRC worktree add -f --detach $t ${nr#*:} >/dev/null && git -C $t submodule update --init --recursive -q
 done
