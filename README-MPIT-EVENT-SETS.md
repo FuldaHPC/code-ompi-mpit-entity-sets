@@ -43,7 +43,7 @@ The changelog entry is in `docs/release-notes/changelog/v6.1.x.rst`.
 Like any Open MPI build from a git clone (see `docs/developers/building-open-mpi.rst`). The evaluation used:
 
 ```sh
-git clone <this repository> && cd <repository>
+git clone https://github.com/FuldaHPC/code-ompi_edumpi_t.git ompi && cd ompi
 git checkout mpit-event-sets-eval-1      # or the branch mpit/event-sets
 git submodule update --init --recursive
 ./autogen.pl
@@ -95,7 +95,7 @@ equal the bytes received.
 ## Using the events
 
 Register a callback on an event with `MPI_T_event_handle_alloc` and read its elements with `MPI_T_event_read`
-or `MPI_T_event_copy`. The measurement repository contains a complete small tool (`mpitlite`, a PMPI library) that
+or `MPI_T_event_copy`. `contrib/mpit-event-sets-eval/bench/tool/mpitlite.c` is a complete small tool (a PMPI library) that
 does this. The sequence is:
 
 1. `MPI_T_init_thread`; find the events by name with `MPI_T_event_get_index`.
@@ -105,8 +105,8 @@ does this. The sequence is:
 
 ## Reproducing the evaluation
 
-The measurement programs, job scripts and analysis scripts are in the repository **<measurement repository>**
-(see its README). It builds this library (tag `mpit-event-sets-eval-1`), the same library without the changes
+The measurement programs, job scripts and analysis scripts are in
+[`contrib/mpit-event-sets-eval/`](contrib/mpit-event-sets-eval/README.md) on this branch. They build this library (tag `mpit-event-sets-eval-1`), the same library without the changes
 (`main` at commit `89b41f785f`), the tool, and the benchmarks, and runs the experiments of the paper.
 
 ## Branches
