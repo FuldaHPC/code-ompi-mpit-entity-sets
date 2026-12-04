@@ -94,6 +94,11 @@ typedef struct {
     uint64_t done;           /* tsc of REQUEST_COMPLETED if it came before the call returned, else 0 */
     uint64_t msgs_out, bytes_out, msgs_in, bytes_in;
     int alg_events;
+#ifdef MPITL_DEBUG
+    int origin;              /* context of REQUEST_CREATED: 1 nbc call, 2 blocking call, 3 none, 4 nbc with token */
+    int cfunc;               /* function in progress at REQUEST_CREATED */
+    int ncompl;              /* REQUEST_COMPLETED seen */
+#endif
 } nbc_t;
 
 typedef struct { uint64_t msgs_out, bytes_out, msgs_in, bytes_in, alg_events, completed, completion_cyc; } agg_t;
@@ -157,8 +162,26 @@ static uint64_t rmap_take(uint64_t tok)
     }
     return 0;
 }
+#ifdef MPITL_DEBUG
+static int dbg_lines_;
+#define DBG(...) do { if (dbg_lines_ < 40) { ++dbg_lines_; fprintf(stderr, "MPITL_DBG r%d ", rank_); \
+                                                 fprintf(stderr, __VA_ARGS__); } } while (0)
+static const char *fname_(int f) { return f >= 0 && f < F_N ? fname[f] : "-"; }
+static void dbg_entry(const char *what, const nbc_t *e)
+{
+    DBG("%s tok=%llx func=%s origin=%d cfunc=%s ncompl=%d out=%llu in=%llu alg=%d\n", what,
+        (unsigned long long) e->token, fname_(e->func), e->origin, fname_(e->cfunc), e->ncompl,
+        (unsigned long long) e->msgs_out, (unsigned long long) e->msgs_in, e->alg_events);
+}
+#endif
 static void nbc_finish(nbc_t *e, uint64_t now)
 {
+#ifdef MPITL_DEBUG
+    if ((F_Ibcast == e->func || F_Ireduce == e->func || F_Bcast == e->func || F_Reduce == e->func)
+        && 1 != e->alg_events) {
+        dbg_entry("finish-alg!=1", e);
+    }
+#endif
     if (e->func >= 0) {
         agg_t *a = &agg[e->func];
         a->msgs_out += e->msgs_out; a->bytes_out += e->bytes_out;
@@ -214,8 +237,11 @@ static void cb_start(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_
     if (p.parent) {                                    /* message of a non-blocking collective */
         lk();
         nbc_t *e = nbc_find(p.parent, 0);
-        if (!e && cur_nbc && (0 == cur_nbc->token || cur_nbc->token == p.parent)) {
-            cur_nbc->token = p.parent;                 /* first round runs inside the call */
+        /* the token of the current call is known from REQUEST_CREATED; only without the HANDLE set the first
+           unknown parent seen inside the call is taken as its token (wrong if a callback of an older request
+           posts a message during the call, as adapt does) */
+        if (!e && cur_nbc && (cur_nbc->token == p.parent || (0 == cur_nbc->token && !(sets & S_HANDLE)))) {
+            cur_nbc->token = p.parent;
             e = cur_nbc;
         }
         if (e) {
@@ -257,9 +283,29 @@ static void cb_request(MPI_T_event_instance ev, MPI_T_event_registration reg, MP
     if (2 != p.kind) return;                           /* collective requests only */
     lk();
     if (E_REQ_CREATED == k) {
-        nbc_find(p.request, 1);                        /* known before its first message */
+#ifdef MPITL_DEBUG
+        nbc_t *old_ = nbc_find(p.request, 0);
+        if (old_) dbg_entry("created-on-live-entry", old_);
+#endif
+        nbc_t *e = nbc_find(p.request, 1);             /* known before its first message */
+#ifdef MPITL_DEBUG
+        if (e) {
+            e->origin = cur_nbc ? (cur_nbc->token ? 4 : 1) : cur_call ? 2 : 3;
+            e->cfunc = cur_nbc ? cur_nbc->func : cur_call ? cur_call->func : -1;
+            if (3 == e->origin || 4 == e->origin) dbg_entry("created-orphan", e);
+        }
+#endif
+        if (cur_nbc && 0 == cur_nbc->token) {
+            cur_nbc->token = p.request;                /* the request of the non-blocking call in progress */
+        } else if (e && cur_call && !cur_nbc) {
+            e->func = cur_call->func;                  /* internal request of a blocking collective (adapt) */
+            e->t0 = tsc();
+        }
     } else if (E_REQ_COMPL == k) {
         nbc_t *e = nbc_find(p.request, 0);
+#ifdef MPITL_DEBUG
+        if (e && e->ncompl++) dbg_entry("completed-twice", e);
+#endif
         if (e && e->func >= 0) nbc_finish(e, tsc());
         else if (e) e->done = tsc();                                        /* completed inside the call */
         else if (cur_nbc && cur_nbc->token == p.request) cur_nbc->done = tsc();
@@ -279,8 +325,13 @@ static void cb_alg(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_
     if (p.request) {
         lk();
         nbc_t *e = nbc_find(p.request, 0);
-        if (!e && cur_nbc) e = cur_nbc;
+#ifdef MPITL_DEBUG
+        if (e && cur_call && !cur_nbc && e->func != cur_call->func) dbg_entry("alg-in-blocking-call-of-other", e);
+        if (!e && !cur_nbc && !cur_call) DBG("alg-unattributed tok=%llx\n", (unsigned long long) p.request);
+#endif
+        if (!e && cur_nbc && (cur_nbc->token == p.request || (0 == cur_nbc->token && !(sets & S_HANDLE)))) e = cur_nbc;
         if (e) e->alg_events++;
+        else if (cur_call && !cur_nbc) cur_call->alg_events++;
         ulk();
     } else if (cur_call) {
         cur_call->alg_events++;
@@ -365,9 +416,15 @@ static inline void delay_(void)
 #define COLL_END(f) do { if (M_ATTR == mode) { cur_call = saved_; agg_t *a_ = &agg[f]; a_->msgs_out += cc_.msgs_out; \
     a_->bytes_out += cc_.bytes_out; a_->msgs_in += cc_.msgs_in; a_->bytes_in += cc_.bytes_in; \
     a_->alg_events += (uint64_t) cc_.alg_events; a_->completed++; } } while (0)
+#ifdef MPITL_DEBUG
+#define NBC_END_DBG(e, f) do { if ((e) && ((e)->func >= 0 || 1 != (e)->origin)) dbg_entry("nbc-end-unexpected", (e)); } while (0)
+#else
+#define NBC_END_DBG(e, f) do { } while (0)
+#endif
 #define NBC_BEGIN(f) nbc_t nb_ = {0}; if (M_ATTR == mode) { nb_.func = f; nb_.t0 = tsc(); cur_nbc = &nb_; }
 #define NBC_END(f, req) do { if (M_ATTR == mode) { cur_nbc = NULL; lk(); \
     nbc_t *e_ = nbc_find((uint64_t) (uintptr_t) *(req), 1); \
+    NBC_END_DBG(e_, f); \
     if (e_) { e_->func = f; e_->t0 = nb_.t0; e_->msgs_out += nb_.msgs_out; e_->bytes_out += nb_.bytes_out; \
               e_->msgs_in += nb_.msgs_in; e_->bytes_in += nb_.bytes_in; e_->alg_events += nb_.alg_events; \
               if (nb_.done && !e_->done) e_->done = nb_.done; \
