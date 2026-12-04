@@ -595,6 +595,7 @@ int ompi_coll_adapt_ireduce_generic(const void *sbuf, void *rbuf, size_t count,
     OMPI_REQUEST_INIT(&temp_request->super, false);
     temp_request->super.req_state = OMPI_REQUEST_ACTIVE;
     temp_request->super.req_type = OMPI_REQUEST_COLL;
+    temp_request->super.req_mpi_object.comm = comm;
     temp_request->super.req_free = ompi_coll_adapt_request_free;
     temp_request->super.req_status.MPI_SOURCE = 0;
     temp_request->super.req_status.MPI_TAG = 0;

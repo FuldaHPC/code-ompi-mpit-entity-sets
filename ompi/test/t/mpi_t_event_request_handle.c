@@ -13,7 +13,8 @@
  * ompi.mpi.request_freeing.  A loop of non-blocking one-byte operations (MPI_Isend/MPI_Irecv pairs and, with at
  * least two processes, MPI_Ibcast) must produce exactly one created and one freeing event for each request, with the
  * same token, and the freeing event must come while the request still exists.  Persistent requests are covered by
- * a second loop.  Arguments: [iterations] (default 20000).
+ * a second loop.  The freeing event of a collective request must also carry the kind and the communicator (run
+ * with --mca coll_adapt_priority 100 to cover coll/adapt).  Arguments: [iterations] (default 20000).
  */
 
 #include "opal_config.h"
@@ -24,7 +25,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-static long n_created = 0, n_freeing = 0, n_unmatched = 0, n_bad_kind = 0;
+static long n_created = 0, n_freeing = 0, n_unmatched = 0, n_bad_kind = 0, n_coll_freeing = 0, n_coll_freeing_bad = 0;
 /* request-bound PVAR (pml_ob1_request_bytes): bound in the created handler, read in the freeing handler */
 static MPI_T_pvar_session pv_session;
 static int pv_index = -1;
@@ -34,6 +35,7 @@ static long n_pv_read = 0, n_pv_wrong = 0, n_pv_fail = 0, n_pv_val[3] = {0, 0, 0
 static struct { uint64_t token; MPI_T_pvar_handle h; } pv[PVTAB];
 #define TABLE 65536
 static uint64_t live[TABLE];       /* tokens that were created and not yet freed */
+static int32_t live_kind[TABLE];   /* kind of the created event of that token */
 static int failures = 0;
 
 static void expect(const char *what, int cond)
@@ -50,10 +52,11 @@ static void cb(MPI_T_event_instance ev, MPI_T_event_registration h __opal_attrib
                MPI_T_cb_safety s __opal_attribute_unused__, void *user)
 {
     int created = (int) (intptr_t) user;
-    uint64_t token = 0;
+    uint64_t token = 0, comm = 0;
     int32_t kind = -2;
     size_t i;
     (void) MPI_T_event_read(ev, 0, &token);   /* request, comm, kind, flags */
+    (void) MPI_T_event_read(ev, 1, &comm);
     (void) MPI_T_event_read(ev, 2, &kind);
     if (created) {
         ++n_created;
@@ -78,6 +81,7 @@ static void cb(MPI_T_event_instance ev, MPI_T_event_registration h __opal_attrib
         for (i = slot(token);; i = (i + 1) % TABLE) {
             if (0 == live[i] || 1 == live[i]) {
                 live[i] = token;
+                live_kind[i] = kind;
                 break;
             }
         }
@@ -111,6 +115,12 @@ static void cb(MPI_T_event_instance ev, MPI_T_event_registration h __opal_attrib
         for (i = slot(token); 0 != live[i]; i = (i + 1) % TABLE) {
             if (live[i] == token) {
                 live[i] = 1;
+                if (2 == live_kind[i]) {        /* collective: the owner knows kind and communicator */
+                    ++n_coll_freeing;
+                    if (2 != kind || 0 == comm) {
+                        ++n_coll_freeing_bad;
+                    }
+                }
                 return;
             }
         }
@@ -201,6 +211,19 @@ int main(int argc, char **argv)
         }
         expect("Ibcast loop: created and freeing events match (at least one request per call)",
                n_created - c0 >= 1000 && n_created - c0 == n_freeing - f0);
+        c0 = n_created;
+        f0 = n_freeing;
+        for (k = 0; k < 1000; ++k) {
+            MPI_Request rq;
+            int out = 0;
+            MPI_Ireduce(&buf, &out, 1, MPI_INT, MPI_SUM, 0, MPI_COMM_WORLD, &rq);
+            MPI_Wait(&rq, MPI_STATUS_IGNORE);
+        }
+        expect("Ireduce loop: created and freeing events match (at least one request per call)",
+               n_created - c0 >= 1000 && n_created - c0 == n_freeing - f0);
+        printf("INFO: %ld freeing events of collective requests\n", n_coll_freeing);
+        expect("freeing event of a collective request carries kind collective and the communicator",
+               n_coll_freeing >= 2000 && 0 == n_coll_freeing_bad);
     }
 
     for (k = 0; k < TABLE; ++k) {

@@ -214,7 +214,8 @@ mca_coll_base_module_t *ompi_coll_adapt_comm_query(struct ompi_communicator_t * 
  */
 int ompi_coll_adapt_request_free(ompi_request_t ** request)
 {
-    ompi_mpit_raise_request_handle(0, NULL, *request, OMPI_REQUEST_KIND_UNKNOWN, 0);
+    /* adapt creates only collective requests; the communicator is kept in the request (set at creation) */
+    ompi_mpit_raise_request_handle(0, (*request)->req_mpi_object.comm, *request, OMPI_REQUEST_KIND_COLL, 0);
     OMPI_REQUEST_FINI(*request);
     (*request)->req_state = OMPI_REQUEST_INVALID;
     OBJ_RELEASE(*request);
