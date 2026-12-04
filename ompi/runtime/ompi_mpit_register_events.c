@@ -355,6 +355,11 @@ void ompi_mpit_register_events(void)
         ompi_event_errhandler_invoked = register_event(NULL, NULL, "mpi.errhandler_invoked",
                                                        "An MPI error handler was invoked",
                                                        OPAL_INFO_LVL_4, 4, t_eh, o_eh, ompi_src);
+        if (NULL != ompi_event_errhandler_invoked) {
+            /* also invoked from runtime callbacks outside the thread that calls MPI */
+            ompi_event_errhandler_invoked->flags =
+                (mca_base_event_flag_t) (ompi_event_errhandler_invoked->flags | MCA_BASE_EVENT_FLAG_ASYNC);
+        }
 
         /* RMA window lifecycle.  Payloads carry the MPI_Win handle. */
         ompi_event_win_created = register_event(NULL, NULL, "mpi.win_created",

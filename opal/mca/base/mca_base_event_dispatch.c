@@ -32,6 +32,7 @@
 #include "opal/mca/base/mca_base_event.h"
 #include "opal/mca/base/mca_base_vari.h"
 #include "opal/mca/threads/thread_usage.h"
+#include "opal/mca/threads/threads.h"
 #include "opal/util/clock_gettime.h"
 
 #if defined(__x86_64__)
@@ -88,6 +89,23 @@ static int               live_registration_count = 0;
    constant MCA_BASE_EVENT_MAX_DISPATCH_DEPTH is in mca_base_event.h ---------- */
 
 static opal_thread_local int dispatch_depth = 0;
+
+/* --- Raise announcements (sec. 5.9 step 2) ----------------------------------
+   A raise announces itself in event->raisers before it reads the snapshot, so
+   that a concurrent rebuild does not free that snapshot under it.  Against
+   another thread this needs an atomic read-modify-write, which is a full barrier
+   on x86 and waits for the raising thread's earlier stores (several hundred
+   cycles when a send has just written into another core's shared-memory
+   queue).  When only one thread at a time can raise events and change
+   registrations -- MPI below MPI_THREAD_MULTIPLE, MPI_T at MPI_THREAD_SINGLE, no
+   thread started through opal_thread_start() (opal_threads_started) -- a plain
+   increment is exact.
+   raise_concurrent is set once by mca_base_event_set_concurrent() and never
+   cleared; keep_retired (under the lock) stops snapshot reclamation when the
+   switch happened while another thread may have been inside a raise announced
+   with a plain increment. */
+static volatile bool raise_concurrent = false;
+static bool keep_retired = false;
 
 /* Test-only seam: force the instance pool to appear exhausted, so the white-box
    test can exercise the drop-restore path with a production-sized pool (rather
@@ -594,6 +612,9 @@ static void snap_free_locked(dispatch_snap_t *snap, to_free_t *tf)
    Caller holds the lock. */
 static void snap_reclaim_locked(mca_base_event_t *event, to_free_t *tf)
 {
+    if (keep_retired) {
+        return;   /* a raise announced without an atomic may still read it: keep until finalize */
+    }
     opal_atomic_mb();
     if (0 != event->raisers) {
         return;   /* the last raise to finish reclaims (mca_base_event_raise_internal) */
@@ -1452,6 +1473,23 @@ static void raise_locked(mca_base_event_t *event, mca_base_event_source_t *sourc
     --dispatch_depth;
 }
 
+void mca_base_event_set_concurrent(bool raise_may_be_in_progress)
+{
+    opal_mutex_lock(&mca_base_event_lock);
+    if (!raise_concurrent) {
+        /* A raise of another thread can be in progress with a plain announcement
+           only if raises were not already atomic and some event has a live
+           registration (only then does a raise touch event->raisers). */
+        if (raise_may_be_in_progress && !opal_using_threads() && !opal_threads_started
+            && 0 != live_registration_count) {
+            keep_retired = true;
+        }
+        raise_concurrent = true;
+        opal_atomic_mb();
+    }
+    opal_mutex_unlock(&mca_base_event_lock);
+}
+
 /* The lock-free dispatch path (see "Dispatch snapshots" above).  Steps as in
    sec. 5.9: depth gate, single-source check, then deliver to the registrations
    of the published snapshot that are bound to obj_handle.  The instance lives on
@@ -1464,7 +1502,8 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
     mca_base_event_instance_t inst_storage;
     mca_base_event_instance_t *inst = NULL;
     dispatch_snap_t *snap;
-    bool exhausted = false;
+    bool exhausted = false, concurrent;
+    int32_t left;
     int i;
 
     if (OPAL_UNLIKELY(event->snap_stale)) {
@@ -1494,8 +1533,16 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
     }
 
     /* Step 2: announce this raise, then read the snapshot (order matters, see
-       snap_rebuild_locked). */
-    (void) opal_atomic_add_fetch_32(&event->raisers, 1);
+       snap_rebuild_locked).  Atomically only if another thread may raise this
+       event or rebuild its snapshot meanwhile (see raise_concurrent); the same
+       choice is used to leave (step 4). */
+    concurrent = raise_concurrent || opal_using_threads() || opal_threads_started
+                 || 0 != (event->flags & MCA_BASE_EVENT_FLAG_ASYNC);
+    if (OPAL_UNLIKELY(concurrent)) {
+        (void) opal_atomic_add_fetch_32(&event->raisers, 1);
+    } else {
+        event->raisers = event->raisers + 1;
+    }
     snap = (dispatch_snap_t *) event->dispatch_snap;
 
     /* Step 3: deliver. */
@@ -1551,7 +1598,12 @@ void mca_base_event_raise_internal(mca_base_event_t *event, mca_base_event_sourc
     }
 
     /* Step 4: the last raise to leave frees snapshots retired meanwhile. */
-    if (0 == opal_atomic_sub_fetch_32(&event->raisers, 1) && NULL != event->retired_snaps) {
+    if (OPAL_UNLIKELY(concurrent)) {
+        left = opal_atomic_sub_fetch_32(&event->raisers, 1);
+    } else {
+        left = event->raisers = event->raisers - 1;
+    }
+    if (0 == left && NULL != event->retired_snaps) {
         to_free_t tf;
         to_free_init(&tf);
         opal_mutex_lock(&mca_base_event_lock);

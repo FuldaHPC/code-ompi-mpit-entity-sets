@@ -75,6 +75,9 @@ typedef enum {
     /** Invalidate-with-group: invalidated when the owning MCA group is
         deregistered (set automatically by mca_base_component_event_register). */
     MCA_BASE_EVENT_FLAG_IWG = 0x040,
+    /** The event type may be raised from a thread that does not call MPI (e.g., a
+        runtime callback); its raises always announce themselves atomically. */
+    MCA_BASE_EVENT_FLAG_ASYNC = 0x080,
     /** This event type has been marked invalid. */
     MCA_BASE_EVENT_FLAG_INVALID = 0x400
 } mca_base_event_flag_t;
@@ -320,6 +323,20 @@ OPAL_DECLSPEC int mca_base_event_source_dump(int index, char ***out,
     not held on the raise path (keeps OPAL free of any OMPI symbol).  NULL
     in release builds and until OMPI installs it. */
 OPAL_DECLSPEC extern void (*mca_base_event_debug_raise_check_fn)(void);
+
+/** Tell the engine that events may from now on be raised, or registrations
+    changed, by more than one thread at a time, e.g. because a tool initialized
+    MPI_T above MPI_THREAD_SINGLE.  Until then, and as long as MPI does not run
+    with MPI_THREAD_MULTIPLE and no thread was started through
+    opal_thread_start(), a raise announces itself to the snapshot reclamation
+    with a plain increment instead of an atomic read-modify-write.  The atomic
+    operation is a full barrier on x86: it waits for all earlier stores of the
+    raising thread, e.g. a send's store into another core's shared-memory queue,
+    which made every send to a different peer several hundred cycles slower.
+    `raise_may_be_in_progress`: another thread may be inside a raise that
+    announced itself with a plain increment; replaced registration snapshots
+    are then kept until finalize.  The switch is never undone. */
+OPAL_DECLSPEC void mca_base_event_set_concurrent(bool raise_may_be_in_progress);
 
 /** Slow-path dispatch.  Producers should call the inline mca_base_event_raise
     (NO_OBJECT events) or mca_base_event_raise_bound (object-bound events) below,

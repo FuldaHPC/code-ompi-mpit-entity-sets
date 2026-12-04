@@ -554,9 +554,39 @@ int main(int argc, char *argv[])
         check("event inactive after freeing all 40", !mca_base_event_active(event));
     }
 
+    /* --- Plain raise announcements, then the switch to atomic ones while a
+       registration is live: delivery and snapshot rebuilds stay correct, and
+       snapshots retired after the switch are kept (not freed under a raise
+       that might have announced itself without an atomic). */
+    {
+        mca_base_event_registration_t *r1 = NULL, *r2 = NULL;
+        int ok = OPAL_SUCCESS == mca_base_event_handle_alloc(ev_index, NULL, NULL, &r1);
+        if (ok) {
+            (void) mca_base_event_register_callback(r1, MCA_BASE_EVENT_CB_REQUIRE_NONE, NULL, NULL,
+                                                    NULL, event_cb);
+        }
+        cb_fired = 0;
+        mca_base_event_raise_internal(event, source, NULL, buf, MCA_BASE_EVENT_CB_REQUIRE_NONE);
+        check("raise with a plain announcement delivers", ok && 1 == cb_fired);
+        mca_base_event_set_concurrent(true);
+        ok = ok && OPAL_SUCCESS == mca_base_event_handle_alloc(ev_index, NULL, NULL, &r2);
+        if (ok) {
+            (void) mca_base_event_register_callback(r2, MCA_BASE_EVENT_CB_REQUIRE_NONE, NULL, NULL,
+                                                    NULL, event_cb);
+        }
+        cb_fired = 0;
+        mca_base_event_raise_internal(event, source, NULL, buf, MCA_BASE_EVENT_CB_REQUIRE_NONE);
+        check("after the switch, a rebuilt snapshot delivers to both registrations", ok && 2 == cb_fired);
+        (void) mca_base_event_handle_free(r1, NULL, NULL);
+        (void) mca_base_event_handle_free(r2, NULL, NULL);
+        check("event inactive after freeing both", !mca_base_event_active(event));
+    }
+
     /* --- Concurrency: producer raising while consumer allocs/frees handles. */
     {
         pthread_t prod, cons;
+        /* threads started outside opal_thread_start() must be announced */
+        mca_base_event_set_concurrent(false);
         stress_event = event;
         stress_source = source;
         stress_ev_index = ev_index;

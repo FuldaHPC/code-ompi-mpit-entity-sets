@@ -27,6 +27,7 @@
 #include "opal/runtime/opal.h"
 #include "opal/util/event.h"
 #include "opal/mca/threads/thread_usage.h"
+#include "opal/mca/base/mca_base_event.h"
 #include "ompi/instance/instance.h"
 
 
@@ -193,6 +194,10 @@ PROTOTYPE ERROR_CLASS init_thread(TS_LEVEL required, TS_LEVEL_OUT provided)
                    && MPI_THREAD_SERIALIZED < required) {
             required = MPI_THREAD_SERIALIZED;
         }
+        /* Threads of the tool may change event registrations while MPI
+           raises events, so raises must announce themselves atomically.  With
+           an active instance, a raise may be in progress right now. */
+        mca_base_event_set_concurrent(0 != ompi_instance_count);
     }
     ompi_mpit_thread_level = required;
     *provided = ompi_mpit_thread_level;
