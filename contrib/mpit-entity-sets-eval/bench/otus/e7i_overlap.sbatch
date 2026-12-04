@@ -1,20 +1,20 @@
 #!/bin/bash
+# Copyright (c) 2026      Hochschule Fulda.  All rights reserved.
+# SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 #SBATCH -J mpit-e7i
-#SBATCH -A hpc-prf-evalmdag
 #SBATCH -p normal
-#SBATCH -q test
 #SBATCH -N 2
 #SBATCH --exclusive
 #SBATCH --ntasks-per-node=192
 #SBATCH --mem=200G
 #SBATCH -t 00:20:00
-#SBATCH -o /scratch/hpc-prf-evalmdag/mpit-eval/logs/%x-%j.out
+#SBATCH -o slurm-%x-%j.out
 # E7I: repetition of E7G (attribution of overlapping non-blocking collectives, libnbc Iallreduce, adapt Ibcast/Ireduce)
 # with the harness actually rebuilt from source (E7G/E7H copied a stale libmpitlite.so that make kept). Harness with
 # token binding from REQUEST_CREATED. A second build with -DMPITL_DEBUG runs the adapt mixed cases and prints
 # anomalies (entries finishing with alg events != 1, tokens reused while live, CREATED outside a call).
 set -uo pipefail
-source /scratch/hpc-prf-evalmdag/mpit-eval/bench/otus/env.sh
+source $MPIT_EVAL/bench/otus/env.sh
 OUT=$EVAL/results/e7i-$SLURM_JOB_ID; mkdir -p $OUT; cd $OUT
 P=$EVAL/install/fastclock
 export PATH=$P/bin:$PATH LD_LIBRARY_PATH=$P/lib:${LD_LIBRARY_PATH:-} OPAL_PREFIX=$P

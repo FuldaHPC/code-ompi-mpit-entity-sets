@@ -1,7 +1,7 @@
 # Copyright (c) 2026      Hochschule Fulda.  All rights reserved.
 # SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 # Configuration of one measurement: library, preload and environment; prints the mpirun options.
-#   cfg_mpirun_args <cfg>[@<lib>]   cfg: none | base | pmpi | nop | nop-<set> | attr | scorep-prof | scorep-trace
+#   cfg_mpirun_args <cfg>[@<lib>]   cfg: none | base | pmpi | nop | nop-<set> | attr | pull | scorep-prof | scorep-trace
 #                                   lib: sets (default) | lf1 | lf     ("base" is the unmodified library)
 # The application binary and the tool are the same for all configurations (the libraries share the ABI).
 # PMIX_MCA_gds, if set, is passed on: gds=hash avoids the busy UCX async thread caused by PMIx gds/shmem3 of the
@@ -31,6 +31,7 @@ cfg_mpirun_args() {
     nop)          echo "$common -x LD_PRELOAD=$tool -x MPITL_MODE=nop -x MPITL_SETS=all" ;;
     nop-*)        echo "$common -x LD_PRELOAD=$tool -x MPITL_MODE=nop -x MPITL_SETS=${cfg#nop-}" ;;
     attr)         echo "$common -x LD_PRELOAD=$tool -x MPITL_MODE=attr -x MPITL_SETS=all" ;;
+    pull)         echo "$common -x LD_PRELOAD=$EVAL/install/tool-pull/libmpitlite.so -x MPITL_MODE=pull" ;;   # request-bound PVARs (E8)
     scorep-prof)  echo "$common -x LD_PRELOAD=$SCOREP_PRELOAD -x SCOREP_ENABLE_PROFILING=true -x SCOREP_ENABLE_TRACING=false -x SCOREP_TOTAL_MEMORY=512M -x SCOREP_EXPERIMENT_DIRECTORY" ;;
     scorep-nomeas) echo "$common -x LD_PRELOAD=$SCOREP_PRELOAD -x SCOREP_ENABLE_PROFILING=false -x SCOREP_ENABLE_TRACING=false -x SCOREP_TOTAL_MEMORY=512M -x SCOREP_EXPERIMENT_DIRECTORY" ;;   # diagnosis only
     scorep-nomeas-smallmem) echo "$common -x LD_PRELOAD=$SCOREP_PRELOAD -x SCOREP_ENABLE_PROFILING=false -x SCOREP_ENABLE_TRACING=false -x SCOREP_TOTAL_MEMORY=4M -x SCOREP_EXPERIMENT_DIRECTORY" ;;   # diagnosis only

@@ -6,13 +6,15 @@
  * mpitlite: minimal PMPI + MPI_T tool for measuring the cost of observation.
  *
  * Injected with LD_PRELOAD=libmpitlite.so. Configuration by environment:
- *   MPITL_MODE  = off | pmpi | nop | attr      (default pmpi)
+ *   MPITL_MODE  = off | pmpi | nop | attr | pull      (default pmpi)
  *     off   wrappers forward to PMPI, nothing else
  *     pmpi  two time-stamp-counter reads per call, per-function count/cycles/bytes in memory (mpiP-like)
  *     nop   pmpi + MPI_T event registration of MPITL_SETS; callbacks only count the event and return
  *     attr  pmpi + MPI_T with attribution: internal messages of blocking collectives (thread context) and of
  *           non-blocking collectives (parent token), received bytes of internal receives (token -> parent),
  *           completion time of non-blocking collectives (REQUEST_COMPLETED), algorithm (COLL_ALGORITHM_SELECTED)
+ *     pull  pmpi + request-bound performance variables: handle allocated in REQUEST_CREATED, read and freed in
+ *           REQUEST_FREEING (ob1 point-to-point requests, libnbc collective requests); no other events
  *   MPITL_SETS  = comma list of p2p,request,handle,coll,match   or "all" (default all)
  *   MPITL_QUIET = 1 suppresses the summary on rank 0
  *   MPITL_INIT_BARRIER = 1 adds an MPI_Barrier at the end of MPI_Init (diagnosis: start-up skew, as Score-P's
@@ -42,7 +44,7 @@
 #include <x86intrin.h>
 
 /* ------------------------------------------------------------------ configuration */
-enum { M_OFF, M_PMPI, M_NOP, M_ATTR };
+enum { M_OFF, M_PMPI, M_NOP, M_ATTR, M_PULL };
 enum { S_P2P = 1, S_REQ = 2, S_HANDLE = 4, S_COLL = 8, S_MATCH = 16 };
 static int mode = M_PMPI;
 static unsigned sets = S_P2P | S_REQ | S_HANDLE | S_COLL | S_MATCH;
@@ -54,7 +56,7 @@ static void read_config(void)
     const char *m = getenv("MPITL_MODE"), *s = getenv("MPITL_SETS");
     if (getenv("MPITL_DELAY_NS")) delay_ns_ = atol(getenv("MPITL_DELAY_NS"));
     if (m) {
-        mode = !strcmp(m, "off") ? M_OFF : !strcmp(m, "nop") ? M_NOP : !strcmp(m, "attr") ? M_ATTR : M_PMPI;
+        mode = !strcmp(m, "off") ? M_OFF : !strcmp(m, "nop") ? M_NOP : !strcmp(m, "attr") ? M_ATTR : !strcmp(m, "pull") ? M_PULL : M_PMPI;
     }
     if (s && strcmp(s, "all")) {
         sets = 0;
@@ -338,9 +340,94 @@ static void cb_alg(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_
     }
 }
 
+/* ------------------------------------------------------------------ pull: request-bound performance variables */
+/* Mode pull: the pattern of the working group (Listing 1 of the paper). REQUEST_CREATED allocates a handle of the
+   request-bound variable of the request's kind (ob1: pml_ob1_request_bytes; libnbc: coll_libnbc_request_bytes, one
+   value per peer), REQUEST_FREEING reads it and frees the handle. No other event is registered. */
+static MPI_T_pvar_session pull_sess;
+static int pull_idx_p2p = -1, pull_idx_coll = -1;
+#define PULL_SLOTS 65536
+#define PULL_MAXCOUNT 4096
+typedef struct { uint64_t token; MPI_T_pvar_handle h; int count; } pull_t;
+static pull_t pull_tab[PULL_SLOTS];
+static uint64_t pull_stat[5];               /* binds, bind failures, reads, read failures, bytes read */
+static unsigned long long pull_buf[PULL_MAXCOUNT];
+
+static pull_t *pull_find(uint64_t tok, int create)
+{
+    unsigned h = hsh(tok, PULL_SLOTS);
+    for (unsigned i = 0; i < PULL_SLOTS; ++i, h = (h + 1) & (PULL_SLOTS - 1)) {
+        if (pull_tab[h].token == tok) return &pull_tab[h];
+        if (0 == pull_tab[h].token) {
+            if (!create) return NULL;
+            pull_tab[h].token = tok;
+            return &pull_tab[h];
+        }
+    }
+    return NULL;
+}
+static void pull_remove(pull_t *e)
+{   /* backward-shift deletion for linear probing, as nbc_remove */
+    unsigned i = (unsigned) (e - pull_tab), j = i;
+    e->token = 0;
+    for (;;) {
+        j = (j + 1) & (PULL_SLOTS - 1);
+        if (0 == pull_tab[j].token) return;
+        unsigned k = hsh(pull_tab[j].token, PULL_SLOTS);
+        if ((j > i && (k <= i || k > j)) || (j < i && (k <= i && k > j))) {
+            pull_tab[i] = pull_tab[j];
+            pull_tab[j].token = 0;
+            i = j;
+        }
+    }
+}
+static void pull_release(pull_t *e)
+{
+    int n = e->count;
+    if (n > 0 && n <= PULL_MAXCOUNT && MPI_SUCCESS == MPI_T_pvar_read(pull_sess, e->h, pull_buf)) {
+        pull_stat[2]++;
+        for (int i = 0; i < n; ++i) pull_stat[4] += pull_buf[i];
+    } else {
+        pull_stat[3]++;
+    }
+    MPI_T_pvar_handle_free(pull_sess, &e->h);
+    pull_remove(e);
+}
+static void cb_pull(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_cb_safety s, void *u)
+{
+    (void) reg; (void) s;
+    int k = (int) (intptr_t) u;
+    evcount[k]++;
+    req_ev_t p;
+    MPI_T_event_copy(ev, &p);
+    lk();
+    if (E_REQ_CREATED == k) {
+        int idx = (0 == p.kind || 1 == p.kind) ? pull_idx_p2p : 2 == p.kind ? pull_idx_coll : -1;
+        if (idx >= 0) {
+            pull_t *old = pull_find(p.request, 0);
+            if (old) pull_release(old);                /* token reused without a freeing event */
+            MPI_Request rq = (MPI_Request) (uintptr_t) p.request;
+            MPI_T_pvar_handle h;
+            int cnt = 0;
+            if (MPI_SUCCESS == MPI_T_pvar_handle_alloc(pull_sess, idx, &rq, &h, &cnt)) {
+                pull_t *e = pull_find(p.request, 1);
+                if (e) { e->h = h; e->count = cnt; pull_stat[0]++; }
+                else { MPI_T_pvar_handle_free(pull_sess, &h); pull_stat[1]++; }
+            } else {
+                pull_stat[1]++;
+            }
+        }
+    } else {
+        pull_t *e = pull_find(p.request, 0);
+        if (e) pull_release(e);
+    }
+    ulk();
+}
+
 static MPI_T_event_cb_function callback_for(int k)
 {
     if (M_NOP == mode) return cb_count;
+    if (M_PULL == mode) return (E_REQ_CREATED == k || E_REQ_FREEING == k) ? cb_pull : cb_count;
     switch (k) {
     case E_SEND_START: case E_RECV_START: return cb_start;
     case E_SEND_COMPLETE: case E_RECV_COMPLETE: return cb_complete;
@@ -388,6 +475,18 @@ static void mpit_setup_before(int level)
 static void mpit_setup_after(void)
 {
     if (mode < M_NOP) return;
+    if (M_PULL == mode) {                              /* only the two unbound handle events */
+        if (MPI_SUCCESS == MPI_T_pvar_session_create(&pull_sess)) {
+            if (MPI_SUCCESS != MPI_T_pvar_get_index("pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pull_idx_p2p))
+                pull_idx_p2p = -1;
+            if (MPI_SUCCESS != MPI_T_pvar_get_index("coll_libnbc_request_bytes", MPI_T_PVAR_CLASS_COUNTER,
+                                                    &pull_idx_coll))
+                pull_idx_coll = -1;
+        }
+        register_one(E_REQ_CREATED, NULL);
+        register_one(E_REQ_FREEING, NULL);
+        return;
+    }
     if (evidx[E_COMM_CREATED] >= 0) {
         MPI_T_event_registration r;
         if (MPI_SUCCESS == MPI_T_event_handle_alloc(evidx[E_COMM_CREATED], NULL, MPI_INFO_NULL, &r)) {
@@ -507,7 +606,7 @@ int MPI_Init_thread(int *argc, char ***argv, int required, int *provided)
 int MPI_Finalize(void)
 {
     if (mode && !getenv("MPITL_QUIET")) {
-        uint64_t loc[F_N * 3 + E_N + F_N * 7 + 1], sum[sizeof(loc) / sizeof(loc[0])];
+        uint64_t loc[F_N * 3 + E_N + F_N * 7 + 1 + 5], sum[sizeof(loc) / sizeof(loc[0])];
         int n = 0;
         for (int f = 0; f < F_N; ++f) { loc[n++] = prof[f].n; loc[n++] = prof[f].cyc; loc[n++] = prof[f].bytes; }
         for (int k = 0; k < E_N; ++k) loc[n++] = evcount[k];
@@ -516,10 +615,11 @@ int MPI_Finalize(void)
             loc[n++] = agg[f].bytes_in; loc[n++] = agg[f].alg_events; loc[n++] = agg[f].completed;
             loc[n++] = agg[f].completion_cyc;
         }
+        for (int i = 0; i < 5; ++i) loc[n++] = pull_stat[i];
         loc[n++] = (uint64_t) registrations;
         PMPI_Reduce(loc, sum, n, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);
         if (0 == rank_) {
-            static const char *mn[] = {"off", "pmpi", "nop", "attr"};
+            static const char *mn[] = {"off", "pmpi", "nop", "attr", "pull"};
             int i = 0, size;
             PMPI_Comm_size(MPI_COMM_WORLD, &size);
             printf("MPITL mode=%s sets=0x%x ranks=%d registrations=%llu\n", mn[mode], sets, size,
@@ -538,10 +638,16 @@ int MPI_Finalize(void)
                            (unsigned long long) sum[i + 1], (unsigned long long) sum[i + 2],
                            (unsigned long long) sum[i + 3], (unsigned long long) sum[i + 4]);
             }
+            if (M_PULL == mode)
+                printf("MPITL pull idx_p2p=%d idx_coll=%d binds=%llu bind_fail=%llu reads=%llu read_fail=%llu bytes=%llu\n",
+                       pull_idx_p2p, pull_idx_coll, (unsigned long long) sum[i], (unsigned long long) sum[i + 1],
+                       (unsigned long long) sum[i + 2], (unsigned long long) sum[i + 3],
+                       (unsigned long long) sum[i + 4]);
             fflush(stdout);
         }
     }
     int rc = PMPI_Finalize();
+    if (M_PULL == mode) MPI_T_pvar_session_free(&pull_sess);
     if (mode >= M_NOP) MPI_T_finalize();
     return rc;
 }
