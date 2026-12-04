@@ -45,6 +45,8 @@ static void opal_thread_construct(opal_thread_t *t)
 
 OBJ_CLASS_INSTANCE(opal_thread_t, opal_object_t, opal_thread_construct, NULL);
 
+volatile bool opal_threads_started = false;
+
 int opal_thread_start(opal_thread_t *t)
 {
     int rc;
@@ -54,6 +56,12 @@ int opal_thread_start(opal_thread_t *t)
             return OPAL_ERR_BAD_PARAM;
         }
     }
+
+    /* The new thread may raise MPI_T events (e.g., a progress thread that
+       completes requests): from now on, raises announce themselves atomically
+       (mca_base_event_dispatch.c).  Set before the thread exists, so no raise
+       of the new thread can miss it. */
+    opal_threads_started = true;
 
     rc = pthread_create(&t->t_handle, NULL, (void *(*) (void *) ) t->t_run, t);
 

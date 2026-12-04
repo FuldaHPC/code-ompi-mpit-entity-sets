@@ -127,6 +127,10 @@ OPAL_DECLSPEC OBJ_CLASS_DECLARATION(opal_thread_t);
 #define OPAL_ACQUIRE_OBJECT(o) opal_atomic_rmb()
 
 OPAL_DECLSPEC int opal_thread_start(opal_thread_t *);
+/** Set by opal_thread_start() before it creates a thread, and never cleared:
+    a thread started through OPAL may raise MPI_T events (e.g., a progress
+    thread), so the event engine announces raises atomically from then on. */
+OPAL_DECLSPEC extern volatile bool opal_threads_started;
 OPAL_DECLSPEC int opal_thread_join(opal_thread_t *, void **thread_return);
 OPAL_DECLSPEC bool opal_thread_self_compare(opal_thread_t *);
 OPAL_DECLSPEC opal_thread_t *opal_thread_get_self(void);
