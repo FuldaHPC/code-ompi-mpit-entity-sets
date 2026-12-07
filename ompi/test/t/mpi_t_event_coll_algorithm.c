@@ -26,8 +26,12 @@
 #include <stdlib.h>
 
 #define OP_ALLREDUCE 2
+#define OP_ALLTOALL 3
 #define OP_BARRIER 6
 #define OP_BCAST 7
+#define OP_EXSCAN 8
+#define OP_SCAN 14
+#define COMPONENT_LIBNBC 4
 #define MAXEV 64
 
 typedef struct {
@@ -77,6 +81,17 @@ static const ev_t *find(int op, int64_t msg)
     return NULL;
 }
 
+/* event of a non-blocking collective that libnbc ran on the user communicator */
+static const ev_t *find_libnbc(int op)
+{
+    for (int i = 0; i < nev; ++i) {
+        if (op == evs[i].operation && 0 == evs[i].level && COMPONENT_LIBNBC == evs[i].component) {
+            return &evs[i];
+        }
+    }
+    return NULL;
+}
+
 int main(int argc, char **argv)
 {
     int provided, idx, size, rank, n = 1024;
@@ -114,6 +129,13 @@ int main(int argc, char **argv)
         MPI_Request r;
         MPI_Ibcast(buf, n, MPI_DOUBLE, 0, comm, &r);
         MPI_Wait(&r, MPI_STATUS_IGNORE);
+        /* the three libnbc operations that report their algorithm since the ucx/libnbc completion work */
+        MPI_Ialltoall(buf, 1, MPI_DOUBLE, out, 1, MPI_DOUBLE, comm, &r);
+        MPI_Wait(&r, MPI_STATUS_IGNORE);
+        MPI_Iscan(buf, out, 4, MPI_DOUBLE, MPI_SUM, comm, &r);
+        MPI_Wait(&r, MPI_STATUS_IGNORE);
+        MPI_Iexscan(buf, out, 4, MPI_DOUBLE, MPI_SUM, comm, &r);
+        MPI_Wait(&r, MPI_STATUS_IGNORE);
     }
 
     for (int i = 0; i < nev; ++i) {
@@ -138,6 +160,17 @@ int main(int argc, char **argv)
                e->comm_size == size && -1 == e->root && (int64_t) n * 8 == e->msg_size);
     }
     expect("barrier event", NULL != find(OP_BARRIER, 0));
+    {
+        static const struct { int op; const char *name; int64_t msg; } nb[] = {
+            {OP_ALLTOALL, "ialltoall", 8}, {OP_SCAN, "iscan", 32}, {OP_EXSCAN, "iexscan", 32}};
+        char what[128];
+        for (int k = 0; k < 3; ++k) {
+            e = find_libnbc(nb[k].op);
+            snprintf(what, sizeof(what), "libnbc %s event (default algorithm 1, message size, no root)", nb[k].name);
+            expect(what, NULL != e && 1 == e->algorithm && nb[k].msg == e->msg_size && -1 == e->root
+                             && e->comm_size == size);
+        }
+    }
 
     (void) MPI_T_event_handle_free(reg, NULL, NULL);
     MPI_Comm_free(&comm);

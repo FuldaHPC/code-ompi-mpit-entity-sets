@@ -38,6 +38,7 @@ static int mca_pml_ucx_request_free(ompi_request_t **rptr)
     }
     *rptr = MPI_REQUEST_NULL;
     mca_pml_ucx_request_reset(req);
+    ((mca_pml_ucx_nb_request_t *) req)->ev_state = 0;   /* UCX invokes no callback for a freed request */
     ucp_request_free(req);
     return OMPI_SUCCESS;
 }
@@ -69,6 +70,7 @@ mca_pml_ucx_send_completion_internal(void *request, ucs_status_t status)
     if (OPAL_UNLIKELY(UCS_ERR_CANCELED == status && !mca_pml_ucx_in_post)) {
         ompi_mpit_raise_request_cancelled(req->req_mpi_object.comm, req, OMPI_REQUEST_KIND_PML_SEND, 0);
     }
+    mca_pml_ucx_event_nb_send_done((mca_pml_ucx_nb_request_t *) req);
     ompi_request_complete(req, true);
 }
 
@@ -242,6 +244,7 @@ void mca_pml_ucx_request_init(void *request)
     mca_pml_ucx_request_init_common(ompi_req, false, OMPI_REQUEST_ACTIVE,
                                     mca_pml_ucx_request_free,
                                     mca_pml_ucx_request_cancel);
+    ((mca_pml_ucx_nb_request_t *) request)->ev_state = 0;
 }
 
 void mca_pml_ucx_request_cleanup(void *request)
@@ -301,6 +304,44 @@ OBJ_CLASS_INSTANCE(mca_pml_ucx_persistent_request_t,
                    ompi_request_t,
                    mca_pml_ucx_persisternt_request_construct,
                    mca_pml_ucx_persisternt_request_destruct);
+
+/* Value of the request-bound variable pml_ucx_request_bytes: the message size of a completed send, the received
+   length of a completed receive, 0 before completion (UCX reports no partial progress of a request).  Only requests
+   of this PML are accepted, recognized by their free function: the shared pre-completed request of inline sends,
+   requests of another PML, and collective requests are refused. */
+int mca_pml_ucx_request_bytes(ompi_request_t *req, unsigned long long *value)
+{
+    if (NULL == req) {
+        return OMPI_ERR_BAD_PARAM;
+    }
+    if (mca_pml_ucx_request_free == req->req_free) {
+        mca_pml_ucx_nb_request_t *nb = (mca_pml_ucx_nb_request_t *) req;
+        int32_t state = nb->ev_state;
+
+        if (state & MCA_PML_UCX_EV_SEND) {
+            *value = REQUEST_COMPLETE(req) ? (unsigned long long) nb->ev_bytes : 0;
+        } else if (state & MCA_PML_UCX_EV_RECV) {
+            *value = REQUEST_COMPLETE(req) ? (unsigned long long) req->req_status._ucount : 0;
+        } else {
+            return OMPI_ERR_BAD_PARAM;
+        }
+    } else if (mca_pml_ucx_persistent_request_free == req->req_free) {
+        mca_pml_ucx_persistent_request_t *preq = (mca_pml_ucx_persistent_request_t *) req;
+        size_t size = 0;
+
+        if (!REQUEST_COMPLETE(req)) {
+            *value = 0;
+        } else if (preq->flags & MCA_PML_UCX_REQUEST_FLAG_SEND) {
+            ompi_datatype_type_size(preq->ompi_datatype, &size);
+            *value = (unsigned long long) (size * preq->count);
+        } else {
+            *value = (unsigned long long) req->req_status._ucount;
+        }
+    } else {
+        return OMPI_ERR_BAD_PARAM;
+    }
+    return OMPI_SUCCESS;
+}
 
 static int mca_pml_completed_request_free(struct ompi_request_t** rptr)
 {

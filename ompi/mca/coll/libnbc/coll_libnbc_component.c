@@ -68,6 +68,18 @@ static mca_base_var_enum_value_t iallreduce_algorithms[] = {
     {0, NULL}
 };
 
+int libnbc_ialltoall_algorithm = 0;           /* ialltoall user forced algorithm */
+/* the numbers are those of ompi.coll_algorithm_selected; dissemination is implemented but not selected (the
+   decision was disabled), in_place is used whenever the send buffer is MPI_IN_PLACE and cannot be forced */
+static mca_base_var_enum_value_t ialltoall_algorithms[] = {
+    {0, "ignore"},
+    {1, "linear"},
+    {2, "pairwise"},
+    {3, "dissemination"},
+    {4, "in_place"},
+    {0, NULL}
+};
+
 int libnbc_ibcast_algorithm = 0;             /* ibcast user forced algorithm */
 int libnbc_ibcast_knomial_radix = 4;
 static mca_base_var_enum_value_t ibcast_algorithms[] = {
@@ -228,6 +240,17 @@ libnbc_register(void)
                                     MCA_BASE_VAR_TYPE_INT, new_enum, 0, MCA_BASE_VAR_FLAG_SETTABLE,
                                     OPAL_INFO_LVL_5, MCA_BASE_VAR_SCOPE_ALL,
                                     &libnbc_iallgather_algorithm);
+    OBJ_RELEASE(new_enum);
+
+    libnbc_ialltoall_algorithm = 0;
+    (void) mca_base_var_enum_create("coll_libnbc_ialltoall_algorithms", ialltoall_algorithms, &new_enum);
+    mca_base_component_var_register(&mca_coll_libnbc_component.super.collm_version,
+                                    "ialltoall_algorithm",
+                                    "Which ialltoall algorithm is used: 0 ignore, 1 linear, 2 pairwise "
+                                    "(3 dissemination and 4 in_place are only reported, not forced)",
+                                    MCA_BASE_VAR_TYPE_INT, new_enum, 0, MCA_BASE_VAR_FLAG_SETTABLE,
+                                    OPAL_INFO_LVL_5, MCA_BASE_VAR_SCOPE_ALL,
+                                    &libnbc_ialltoall_algorithm);
     OBJ_RELEASE(new_enum);
 
     libnbc_iallreduce_algorithm = 0;

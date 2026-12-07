@@ -10,8 +10,10 @@
  */
 
 #include "pml_ucx.h"
+#include "pml_ucx_request.h"
 
 #include "opal/mca/memory/base/base.h"
+#include "opal/mca/base/mca_base_pvar.h"
 
 
 static int mca_pml_ucx_component_register(void);
@@ -49,6 +51,23 @@ mca_pml_base_component_2_1_0_t mca_pml_ucx_component = {
      .pmlm_finalize                     = mca_pml_ucx_component_fini
 };
 MCA_BASE_COMPONENT_INIT(ompi, pml, ucx)
+
+/* Request-bound variable (class size): see mca_pml_ucx_request_bytes.  It is a size, not a counter, because a request
+   object is recycled and the value at bind time (in the request_created handler) can still be that of its previous
+   use.  Valid from the request_created event until the request_freeing handler returns. */
+static int mca_pml_ucx_get_request_bytes(const struct mca_base_pvar_t *pvar, void *value, void *obj_handle)
+{
+    return mca_pml_ucx_request_bytes((ompi_request_t *) obj_handle, (unsigned long long *) value);
+}
+
+static int mca_pml_ucx_request_notify(mca_base_pvar_t *pvar, mca_base_pvar_event_t event, void *obj_handle,
+                                      int *count)
+{
+    if (MCA_BASE_PVAR_HANDLE_BIND == event) {
+        *count = 1;
+    }
+    return OMPI_SUCCESS;
+}
 
 static int mca_pml_ucx_component_register(void)
 {
@@ -99,6 +118,16 @@ static int mca_pml_ucx_component_register(void)
         ompi_pml_ucx.op_attr_nonblocking = UCP_OP_ATTR_FLAG_MULTI_SEND;
     }
 #endif
+
+    (void) mca_base_component_pvar_register(&mca_pml_ucx_component.pmlm_version,
+                                            "request_bytes", "Bytes of a point-to-point request: the message size "
+                                            "of a completed send, the received length of a completed receive, 0 "
+                                            "before completion (bound to an MPI_Request; read it in the "
+                                            "request_freeing handler of the MPI_T request lifetime events)",
+                                            OPAL_INFO_LVL_4, MPI_T_PVAR_CLASS_SIZE,
+                                            MCA_BASE_VAR_TYPE_UNSIGNED_LONG_LONG, NULL, MPI_T_BIND_MPI_REQUEST,
+                                            MCA_BASE_PVAR_FLAG_READONLY | MCA_BASE_PVAR_FLAG_CONTINUOUS,
+                                            mca_pml_ucx_get_request_bytes, NULL, mca_pml_ucx_request_notify, NULL);
 
     opal_common_ucx_mca_var_register(&mca_pml_ucx_component.pmlm_version);
     return 0;

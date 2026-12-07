@@ -445,7 +445,10 @@ Open MPI version v6.1.0
 - Added the MPI_T event ``ompi.coll_algorithm_selected``.  It reports
   which algorithm the ``tuned``, ``libnbc``, ``han``, ``basic``,
   ``adapt``, ``xhc``, ``acoll`` and ``ucc`` collective components chose for an operation, including the algorithms ``han``
-  runs on its inter-node and intra-node helper communicators.
+  runs on its inter-node and intra-node helper communicators.  ``libnbc`` reports it for every operation for which
+  it selects among algorithms (``ibcast``, ``iallreduce``, ``ireduce``, ``iallgather``, ``ialltoall``, ``iscan``,
+  ``iexscan``); the new control variable ``coll_libnbc_ialltoall_algorithm`` names the ``ialltoall`` algorithms and
+  can force ``linear`` or ``pairwise``.
 
 - Added the MPI_T events ``ompi.mpi.request_activated`` and ``ompi.mpi.request_completed`` (kind collective for
   non-blocking and persistent collectives of ``libnbc``), and the ``parent`` element of ``ompi.pml_send_start`` /
@@ -456,9 +459,13 @@ Open MPI version v6.1.0
   non-blocking operations and persistent requests of the ``ob1`` and ``ucx`` PMLs and of ``libnbc``, so that a tool
   can follow requests that live too short to bind to.
 
-- MPI_T performance variables can now be bound to requests of the ``ob1`` PML and of the collective components (the
-  object validity check accepts the request classes the components derive from ``ompi_request_t``), and ``ob1``
-  provides the request-bound variable ``pml_ob1_request_bytes``.
+- MPI_T performance variables can now be bound to requests of the ``ob1`` and ``ucx`` PMLs and of the collective
+  components (the object validity check accepts the request classes the components derive from ``ompi_request_t``),
+  and the PMLs provide the request-bound variables ``pml_ob1_request_bytes`` and ``pml_ucx_request_bytes``.
+
+- The ``ucx`` PML now raises ``ompi.pml_send_complete`` also for a non-blocking send that completes after the posting
+  call: the posting call records the peer and the size in the request, which UCX's completion callback does not
+  pass.
 
 - Added the request-bound MPI_T variables ``coll_libnbc_request_messages`` and ``coll_libnbc_request_bytes``: the messages
   and bytes a non-blocking collective request sent, per peer.  Fixed a crash in ``mca_base_pvar_handle_alloc()`` when a

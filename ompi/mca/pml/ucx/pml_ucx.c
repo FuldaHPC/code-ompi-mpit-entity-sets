@@ -244,7 +244,7 @@ int mca_pml_ucx_open(void)
                                UCP_PARAM_FIELD_MT_WORKERS_SHARED |
                                UCP_PARAM_FIELD_ESTIMATED_NUM_EPS;
     params.features          = UCP_FEATURE_TAG;
-    params.request_size      = sizeof(ompi_request_t);
+    params.request_size      = sizeof(mca_pml_ucx_nb_request_t);
     params.request_init      = mca_pml_ucx_request_init;
     params.request_cleanup   = mca_pml_ucx_request_cleanup;
     params.tag_sender_mask   = PML_UCX_SPECIFIC_SOURCE_MASK;
@@ -697,6 +697,7 @@ int mca_pml_ucx_irecv(void *buf, size_t count, ompi_datatype_t *datatype,
                                           req->req_status.MPI_TAG, req->req_status._ucount, cflags);
     }
     req->req_mpi_object.comm = comm;
+    ((mca_pml_ucx_nb_request_t *) req)->ev_state = MCA_PML_UCX_EV_RECV;   /* for pml_ucx_request_bytes */
     *request                 = req;
     return OMPI_SUCCESS;
 }
@@ -988,16 +989,21 @@ int mca_pml_ucx_isend(const void *buf, size_t count, ompi_datatype_t *datatype,
         *request = &ompi_pml_ucx.completed_send_req;
         return OMPI_SUCCESS;
     } else if (!UCS_PTR_IS_ERR(req)) {
+        size_t dt_bytes = 0;
+
         PML_UCX_VERBOSE(8, "got request %p", (void*)req);
-        /* No send_complete for a send that completes later: the UCX completion
-           callback knows neither the communicator nor the peer. */
         mca_pml_ucx_event_start(MCA_PML_BASE_EVENT_SEND_START, comm, req, dst, tag, count,
                                 datatype, mca_pml_ucx_event_mode_flags(mode));
         req->req_status.MPI_TAG = tag;   /* the status of a send carries no tag for the user */
+        req->req_mpi_object.comm = comm;
         if (!MCA_PML_BASE_EVENT_TAG_INTERNAL(tag)) {
             ompi_mpit_raise_request_handle(1, comm, req, OMPI_REQUEST_KIND_PML_SEND, 0);
         }
-        req->req_mpi_object.comm = comm;
+        /* UCX's completion callback passes only the request: record the peer and the size for send_complete
+           and for pml_ucx_request_bytes (after send_start and request_created, so that the events of the request
+           keep the order of its life) */
+        ompi_datatype_type_size(datatype, &dt_bytes);
+        mca_pml_ucx_event_nb_send_record((mca_pml_ucx_nb_request_t *) req, dst, dt_bytes * count);
 #if MPI_VERSION >= 4
         if (OPAL_LIKELY(mca_pml_ucx_request_cancel == req->req_cancel)) {
             req->req_cancel      = mca_pml_ucx_request_cancel_send;
@@ -1258,6 +1264,7 @@ int mca_pml_ucx_imrecv(void *buf, size_t count, ompi_datatype_t *datatype,
     req->req_status.MPI_TAG = MPI_ANY_TAG;
     ompi_mpit_raise_request_handle(1, (*message)->comm, req, OMPI_REQUEST_KIND_PML_RECV, 0);
     req->req_mpi_object.comm = (*message)->comm;
+    ((mca_pml_ucx_nb_request_t *) req)->ev_state = MCA_PML_UCX_EV_RECV;   /* for pml_ucx_request_bytes */
     PML_UCX_MESSAGE_RELEASE(message);
     *request = req;
     return OMPI_SUCCESS;

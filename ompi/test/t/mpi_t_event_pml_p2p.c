@@ -13,8 +13,8 @@
  * ompi.pml_recv_complete.  A rank sends to itself over MPI_COMM_SELF
  * (non-blocking, then blocking) and the test checks that the envelope the
  * events report -- peer, tag, byte count -- is what the program used.  The
- * checks hold for every PML; send_complete of a non-blocking send is only
- * reported, because not every PML can raise it (see pml_base_events.h).
+ * checks hold for the ob1 and ucx PMLs, including send_complete of a
+ * non-blocking send.
  */
 
 #include "opal_config.h"
@@ -116,7 +116,52 @@ int main(int argc, char **argv)
     expect("recv_complete envelope (source 0, tag 7, 16 bytes)",
            0 == seen[RECV_COMPLETE].peer && 7 == seen[RECV_COMPLETE].tag
                && 16 == seen[RECV_COMPLETE].length);
-    printf("INFO: send_complete fired %d times for the non-blocking send\n", seen[SEND_COMPLETE].fired);
+    expect("send_complete once for the non-blocking send", 1 == seen[SEND_COMPLETE].fired);
+    expect("send_complete envelope (peer 0, tag 7, 16 bytes)",
+           0 == seen[SEND_COMPLETE].peer && 7 == seen[SEND_COMPLETE].tag && 16 == seen[SEND_COMPLETE].length);
+
+    /* large non-blocking pair: no receive is posted yet, so the send cannot complete inside MPI_Isend and its
+       send_complete comes from the completion path later; the request-bound variable of the PML (if any) gives the
+       size of the completed send */
+    {
+        enum { BIG = 1 << 20 };
+        static char bigin[BIG], bigout[BIG];
+        MPI_T_pvar_session ses = MPI_T_PVAR_SESSION_NULL;
+        MPI_T_pvar_handle h = MPI_T_PVAR_HANDLE_NULL;
+        int pidx = -1, cnt = 0, flag = 0;
+        unsigned long long bytes = 0;
+
+        reset();
+        MPI_Isend(bigin, BIG, MPI_CHAR, 0, 11, self, &sreq);
+        if (MPI_SUCCESS == MPI_T_pvar_session_create(&ses)
+            && (MPI_SUCCESS == MPI_T_pvar_get_index("pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pidx)
+                || MPI_SUCCESS == MPI_T_pvar_get_index("pml_ucx_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pidx))
+            && MPI_SUCCESS == MPI_T_pvar_handle_alloc(ses, pidx, &sreq, &h, &cnt)) {
+            expect("request-bound variable: one value", 1 == cnt);
+        } else {
+            pidx = -1;
+        }
+        MPI_Irecv(bigout, BIG, MPI_CHAR, 0, 11, self, &rreq);
+        MPI_Wait(&rreq, MPI_STATUS_IGNORE);
+        while (!flag) {
+            MPI_Request_get_status(sreq, &flag, MPI_STATUS_IGNORE);   /* completes without freeing the request */
+        }
+        if (pidx >= 0) {
+            expect("request-bound variable read", MPI_SUCCESS == MPI_T_pvar_read(ses, h, &bytes));
+            expect("request-bound variable: size of the completed send", BIG == bytes);
+            (void) MPI_T_pvar_handle_free(ses, &h);
+        } else {
+            printf("INFO: no request-bound variable of the PML for the large send\n");
+        }
+        MPI_Wait(&sreq, MPI_STATUS_IGNORE);
+        if (MPI_T_PVAR_SESSION_NULL != ses) {
+            (void) MPI_T_pvar_session_free(&ses);
+        }
+        expect("large: send_complete once", 1 == seen[SEND_COMPLETE].fired);
+        expect("large: send_complete envelope (peer 0, tag 11, 1 MiB)",
+               0 == seen[SEND_COMPLETE].peer && 11 == seen[SEND_COMPLETE].tag && BIG == seen[SEND_COMPLETE].length);
+        expect("large: recv_complete once, 1 MiB", 1 == seen[RECV_COMPLETE].fired && BIG == seen[RECV_COMPLETE].length);
+    }
 
     /* blocking pair, message smaller than the buffer, synchronous send flag */
     reset();

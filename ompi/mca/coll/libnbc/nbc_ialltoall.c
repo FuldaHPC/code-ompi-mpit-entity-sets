@@ -21,6 +21,7 @@
  *
  */
 #include "nbc_internal.h"
+#include "ompi/mca/coll/base/coll_base_events.h"
 
 static inline int a2a_sched_linear(int rank, int p, MPI_Aint sndext, MPI_Aint rcvext, NBC_Schedule *schedule,
                                    const void* sendbuf, size_t sendcount, MPI_Datatype sendtype, void* recvbuf,
@@ -115,6 +116,11 @@ static int nbc_alltoall_init(const void* sendbuf, size_t sendcount, MPI_Datatype
     alg = NBC_A2A_LINEAR;
   } else
     alg = NBC_A2A_LINEAR; /*NBC_A2A_PAIRWISE;*/
+  if (!inplace && 1 == libnbc_ialltoall_algorithm) {
+    alg = NBC_A2A_LINEAR;
+  } else if (!inplace && 2 == libnbc_ialltoall_algorithm) {
+    alg = NBC_A2A_PAIRWISE;
+  }
 
   /* allocate temp buffer if we need one */
   if (alg == NBC_A2A_INPLACE) {
@@ -285,6 +291,12 @@ static int nbc_alltoall_init(const void* sendbuf, size_t sendcount, MPI_Datatype
     OBJ_RELEASE(schedule);
     free(tmpbuf);
     return res;
+  }
+  if (OPAL_UNLIKELY(mca_coll_base_event_algorithm_wanted())) {
+    /* algorithm number as in the libnbc control variable of this operation */
+    static const int alg_id[] = {[NBC_A2A_LINEAR]=1,[NBC_A2A_PAIRWISE]=2,[NBC_A2A_DISS]=3,[NBC_A2A_INPLACE]=4};
+    mca_coll_base_event_raise_algorithm(comm, MCA_COLL_BASE_EVENT_COMPONENT_LIBNBC, ALLTOALL, alg_id[alg],
+                                        sendcount, sendtype, -1, *request);
   }
 
   return OMPI_SUCCESS;

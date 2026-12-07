@@ -14,7 +14,7 @@
  *           non-blocking collectives (parent token), received bytes of internal receives (token -> parent),
  *           completion time of non-blocking collectives (REQUEST_COMPLETED), algorithm (COLL_ALGORITHM_SELECTED)
  *     pull  pmpi + request-bound performance variables: handle allocated in REQUEST_CREATED, read and freed in
- *           REQUEST_FREEING (ob1 point-to-point requests, libnbc collective requests); no other events
+ *           REQUEST_FREEING (ob1 or ucx point-to-point requests, libnbc collective requests); no other events
  *   MPITL_SETS  = comma list of p2p,request,handle,coll,match   or "all" (default all)
  *   MPITL_QUIET = 1 suppresses the summary on rank 0
  *   MPITL_NOP_COPY = 1 lets the empty callbacks of mode nop also copy the payload (cost of the copy in a callback),
@@ -434,7 +434,7 @@ static void cb_alg(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_
 
 /* ------------------------------------------------------------------ pull: request-bound performance variables */
 /* Mode pull: the pattern of the working group (Listing 1 of the paper). REQUEST_CREATED allocates a handle of the
-   request-bound variable of the request's kind (ob1: pml_ob1_request_bytes; libnbc: coll_libnbc_request_bytes, one
+   request-bound variable of the request's kind (ob1: pml_ob1_request_bytes, ucx: pml_ucx_request_bytes; libnbc: coll_libnbc_request_bytes, one
    value per peer), REQUEST_FREEING reads it and frees the handle. No other event is registered. */
 static MPI_T_pvar_session pull_sess;
 static int pull_idx_p2p = -1, pull_idx_coll = -1;
@@ -624,7 +624,8 @@ static void mpit_setup_after(void)
         pull_idx_coll = -1;
     if (M_PULL == mode) {                              /* only the two unbound handle events */
         if (MPI_SUCCESS == MPI_T_pvar_session_create(&pull_sess)) {
-            if (MPI_SUCCESS != MPI_T_pvar_get_index("pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pull_idx_p2p))
+            if (MPI_SUCCESS != MPI_T_pvar_get_index("pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pull_idx_p2p)
+                && MPI_SUCCESS != MPI_T_pvar_get_index("pml_ucx_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pull_idx_p2p))
                 pull_idx_p2p = -1;
             if (MPI_SUCCESS != MPI_T_pvar_get_index("coll_libnbc_request_bytes", MPI_T_PVAR_CLASS_COUNTER,
                                                     &pull_idx_coll))

@@ -23,6 +23,7 @@
 #include "ompi/op/op.h"
 
 #include "nbc_internal.h"
+#include "ompi/mca/coll/base/coll_base_events.h"
 
 static inline int scan_sched_linear(
     int rank, int comm_size, const void *sendbuf, void *recvbuf, size_t count,
@@ -162,6 +163,12 @@ static int nbc_scan_init(const void* sendbuf, void* recvbuf, size_t count, MPI_D
         OBJ_RELEASE(schedule);
         free(tmpbuf);
         return res;
+    }
+    if (OPAL_UNLIKELY(mca_coll_base_event_algorithm_wanted())) {
+        /* algorithm number as in the libnbc control variable of this operation */
+        static const int alg_id[] = {[NBC_SCAN_LINEAR]=1,[NBC_SCAN_RDBL]=2};
+        mca_coll_base_event_raise_algorithm(comm, MCA_COLL_BASE_EVENT_COMPONENT_LIBNBC, SCAN, alg_id[alg],
+                                            count, datatype, -1, *request);
     }
 
     return OMPI_SUCCESS;

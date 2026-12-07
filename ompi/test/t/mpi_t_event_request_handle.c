@@ -26,9 +26,11 @@
 #include <string.h>
 
 static long n_created = 0, n_freeing = 0, n_unmatched = 0, n_bad_kind = 0, n_coll_freeing = 0, n_coll_freeing_bad = 0;
-/* request-bound PVAR (pml_ob1_request_bytes): bound in the created handler, read in the freeing handler */
+/* request-bound PVAR (pml_ob1_request_bytes or pml_ucx_request_bytes): bound in the created handler, read in the
+   freeing handler */
 static MPI_T_pvar_session pv_session;
 static int pv_index = -1;
+static const char *pv_name = "";
 static int check_values = 0;       /* only the one-byte point-to-point phases have a known value */
 static long n_pv_read = 0, n_pv_wrong = 0, n_pv_fail = 0, n_pv_val[3] = {0, 0, 0}, n_pv_kind[2] = {0, 0}, n_pv_ok_kind[2] = {0, 0};
 #define PVTAB 65536
@@ -151,7 +153,8 @@ int main(int argc, char **argv)
         int dl = 128, num = 0;
         MPI_Datatype dt;
         MPI_T_enum en;
-        if (MPI_SUCCESS == MPI_T_pvar_get_index("pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pv_index)) {
+        if (MPI_SUCCESS == MPI_T_pvar_get_index(pv_name = "pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pv_index)
+            || MPI_SUCCESS == MPI_T_pvar_get_index(pv_name = "pml_ucx_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pv_index)) {
             (void) MPI_T_pvar_get_info(pv_index, nbuf, &nm, &verb, &vclass, &dt, &en, dbuf, &dl, &bind, &readonly, &cont,
                                        &atomic);
             (void) num;
@@ -234,14 +237,14 @@ int main(int argc, char **argv)
     expect("every freeing event matches a created event of the same token", 0 == n_unmatched);
     expect("every created request was freed", 0 == still_live);
     if (pv_index >= 0) {
-        printf("INFO: request-bound PVAR pml_ob1_request_bytes: %ld reads in freeing handlers, %ld wrong, %ld failed\n",
-               n_pv_read, n_pv_wrong, n_pv_fail);
+        printf("INFO: request-bound PVAR %s: %ld reads in freeing handlers, %ld wrong, %ld failed\n",
+               pv_name, n_pv_read, n_pv_wrong, n_pv_fail);
         printf("INFO: values: 0 bytes %ld, 1 byte %ld, more %ld; sends read %ld (1 byte: %ld), receives read %ld (1 byte: %ld)\n",
                n_pv_val[0], n_pv_val[1], n_pv_val[2], n_pv_kind[0], n_pv_ok_kind[0], n_pv_kind[1], n_pv_ok_kind[1]);
         expect("request-bound PVAR: bound in the created handler, read in the freeing handler, value = 1 byte",
                n_pv_read > 0 && 0 == n_pv_wrong && 0 == n_pv_fail);
     } else {
-        printf("INFO: pml_ob1_request_bytes not available (other PML): PVAR part skipped\n");
+        printf("INFO: no request-bound PVAR of the PML available: PVAR part skipped\n");
     }
     expect("kinds are send, receive or collective", 0 == n_bad_kind);
     printf("INFO: rank %d: %ld created, %ld freeing\n", rank, n_created, n_freeing);

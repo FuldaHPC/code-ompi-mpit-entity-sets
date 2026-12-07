@@ -440,9 +440,13 @@ Collective algorithm event
    gives the name. For ``han`` it is the id of the HAN algorithm tables, 0 for
    the default task based algorithm and 255 for the default simple algorithm.
    ``tuned`` does not report algorithm 0 (that value asks for the built-in
-   decision, which then reports the final choice). ``libnbc`` reports ``ibcast``,
-   ``iallreduce``, ``ireduce`` and ``iallgather``; other operations are not
-   reported yet. ``basic`` reports its blocking operations with 1 (linear),
+   decision, which then reports the final choice). ``libnbc`` reports every operation
+   for which it selects among algorithms: ``ibcast``, ``iallreduce``,
+   ``ireduce``, ``iallgather``, ``ialltoall``, ``iscan`` and ``iexscan``. For
+   ``ialltoall`` the new control variable ``coll_libnbc_ialltoall_algorithm``
+   names the algorithms (1 linear, 2 pairwise, 3 dissemination, 4 in_place);
+   only 1 and 2 can be forced, 4 is used whenever the send buffer is
+   ``MPI_IN_PLACE``. ``basic`` reports its blocking operations with 1 (linear),
    2 (logarithmic) or 3 (inter-communicator). ``adapt`` reports ``ibcast`` and
    ``ireduce`` (and the blocking ``bcast`` and ``reduce``, which use them) with
    the value of its ``adapt_ibcast_algorithm`` / ``adapt_ireduce_algorithm``
@@ -489,13 +493,15 @@ A tool that wants a per-request value follows the pattern the two events make po
 performance variable handle bound to it (``MPI_T_pvar_handle_alloc`` with an ``MPI_T_BIND_MPI_REQUEST`` variable); in
 the handler of ``ompi.mpi.request_freeing`` it reads the handle and frees it. The ``ob1`` PML provides
 ``pml_ob1_request_bytes`` (class size, ``unsigned long long``): the bytes the request has moved; for a completed send
-the size of the message. It is a size and not a counter because request objects are recycled, so the value at bind
+the size of the message. The ``ucx`` PML provides ``pml_ucx_request_bytes`` with the same class and type: the size of
+a completed send, the received length of a completed receive, and 0 before completion, because UCX reports no partial
+progress of a request. It is a size and not a counter because request objects are recycled, so the value at bind
 time can be the one of the previous use. The value is only meaningful until the freeing handler returns. For non-blocking collectives of the ``libnbc`` component the variables ``coll_libnbc_request_messages`` and
 ``coll_libnbc_request_bytes`` (class counter, ``unsigned long long``, one element per peer of the communicator) count
 the messages the request's schedule sent and their bytes. A handle bound in the created handler and read in the freeing
 handler gives the internal traffic of that one request although other operations use the communicator meanwhile.
-Binding a variable to a request of another kind fails. Other PMLs and collective components do not provide such
-variables yet.
+Binding a variable to a request of another kind fails. Other PMLs (``cm``) and collective components do not provide
+such variables yet.
 
 Request state events
 ^^^^^^^^^^^^^^^^^^^^
@@ -545,8 +551,7 @@ of the user program and are raised by every PML that supports them (``ob1`` and
    ``peer_world`` (``int32``), ``tag`` (``int32``), ``flags`` (``int32``). The
    operation completed. For a receive, ``peer`` and ``tag`` are the actual
    source and tag and ``length`` is the number of bytes received. ``flags``:
-   0x01 cancelled, 0x02 error, 0x04 truncated. With the ``ucx`` PML, a
-   nonblocking send does not raise ``send_complete``.
+   0x01 cancelled, 0x02 error, 0x04 truncated.
 
 Memory-release events
 ^^^^^^^^^^^^^^^^^^^^^

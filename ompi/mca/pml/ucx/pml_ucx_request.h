@@ -120,6 +120,21 @@ struct pml_ucx_persistent_request {
     int                               ev_tag;
 };
 
+/* A non-persistent request as UCX allocates it (params.request_size): the MPI request, followed by what the
+ * send-completion event and the request-bound variable pml_ucx_request_bytes need.  UCX's completion callback
+ * passes only the request, so the posting call records the peer and the size here.  ev_state is reset whenever
+ * the request goes back to UCX (mca_pml_ucx_request_free); UCX invokes no callback for a freed request. */
+typedef struct {
+    ompi_request_t                    ompi;
+    int                               ev_peer;
+    size_t                            ev_bytes;
+    opal_atomic_int32_t               ev_state;  /* MCA_PML_UCX_EV_* */
+} mca_pml_ucx_nb_request_t;
+
+#define MCA_PML_UCX_EV_SEND   0x1   /* send: communicator, tag, peer, and size are recorded */
+#define MCA_PML_UCX_EV_RECV   0x2   /* receive: the size is taken from the status at completion */
+#define MCA_PML_UCX_EV_DONE   0x4   /* UCX completed the send while the send-completion event was wanted */
+
 
 void mca_pml_ucx_send_completion(void *request, ucs_status_t status);
 
@@ -360,6 +375,46 @@ static inline void mca_pml_ucx_event_recv_complete(ompi_communicator_t *comm, co
    the events of a request in the order of its life. */
 extern _Thread_local int mca_pml_ucx_in_post;
 extern _Thread_local const void *mca_pml_ucx_skipped_complete;
+
+/* send_complete of a non-blocking send that UCX completes after the posting call returned.  The poster records the
+   envelope and sets MCA_PML_UCX_EV_SEND, the completion callback sets MCA_PML_UCX_EV_DONE; whichever comes second
+   raises the event, so it is raised once and after send_start even if another thread completes the request before
+   the poster has recorded it.  The atomics are used only while the event is wanted and several threads may call
+   into the library. */
+static inline void mca_pml_ucx_event_nb_send_complete(mca_pml_ucx_nb_request_t *nb)
+{
+    ompi_request_t *req = &nb->ompi;
+    int flags = req->req_status._cancelled ? MCA_PML_BASE_EVENT_COMPLETE_CANCELLED
+              : (MPI_SUCCESS != req->req_status.MPI_ERROR ? MCA_PML_BASE_EVENT_COMPLETE_ERROR : 0);
+
+    mca_pml_base_event_raise_complete(MCA_PML_BASE_EVENT_SEND_COMPLETE, req->req_mpi_object.comm, req, nb->ev_peer,
+                                      req->req_status.MPI_TAG, nb->ev_bytes, flags);
+}
+
+static inline void mca_pml_ucx_event_nb_send_done(mca_pml_ucx_nb_request_t *nb)
+{
+    if (OPAL_LIKELY(!mca_pml_base_event_wanted_for(MCA_PML_BASE_EVENT_SEND_COMPLETE))) {
+        return;
+    }
+    if (OPAL_THREAD_FETCH_OR32(&nb->ev_state, MCA_PML_UCX_EV_DONE) & MCA_PML_UCX_EV_SEND) {
+        mca_pml_ucx_event_nb_send_complete(nb);
+    }
+}
+
+static inline void mca_pml_ucx_event_nb_send_record(mca_pml_ucx_nb_request_t *nb, int peer, size_t bytes)
+{
+    nb->ev_peer  = peer;
+    nb->ev_bytes = bytes;
+    if (OPAL_LIKELY(!mca_pml_base_event_wanted_for(MCA_PML_BASE_EVENT_SEND_COMPLETE))) {
+        nb->ev_state = MCA_PML_UCX_EV_SEND;    /* for the request-bound variable */
+        return;
+    }
+    if (OPAL_THREAD_FETCH_OR32(&nb->ev_state, MCA_PML_UCX_EV_SEND) & MCA_PML_UCX_EV_DONE) {
+        mca_pml_ucx_event_nb_send_complete(nb);
+    }
+}
+
+int mca_pml_ucx_request_bytes(ompi_request_t *req, unsigned long long *value);
 
 OBJ_CLASS_DECLARATION(mca_pml_ucx_persistent_request_t);
 
