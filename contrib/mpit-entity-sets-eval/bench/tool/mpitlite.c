@@ -17,6 +17,17 @@
  *           REQUEST_FREEING (ob1 point-to-point requests, libnbc collective requests); no other events
  *   MPITL_SETS  = comma list of p2p,request,handle,coll,match   or "all" (default all)
  *   MPITL_QUIET = 1 suppresses the summary on rank 0
+ *   MPITL_NOP_COPY = 1 lets the empty callbacks of mode nop also copy the payload (cost of the copy in a callback),
+ *                 = 2 lets them read one element (MPI_T_event_read) instead
+ *   MPITL_READ  = 1 makes attribution read only the elements it needs instead of copying the whole payload
+ *   MPITL_LOCK  = 1 locks the attribution tables even if MPI_T runs at MPI_THREAD_SINGLE (default: lock only above)
+ *   MPITL_CB_DELAY_NS = n  the empty callbacks of mode nop busy-wait n ns per event (diagnosis: does a small cost per
+ *                 message change the timing of a collective on a full node?)
+ *   MPITL_LATE = 1 (with mode attr) the binding a tool must use without lifecycle events: the request-bound variable of a
+ *                 non-blocking collective (libnbc) is bound right after MPI_I<coll> returns, read before MPI_Wait*, and
+ *                 read again after it; compared with the attribution through the parent token in the same run
+ *   MPITL_ALGLOG = 1 records (operation, algorithm, component) of every algorithm event and prints the table of rank 0
+ *                 at MPI_Finalize (diagnosis: which algorithm and component decided)
  *   MPITL_INIT_BARRIER = 1 adds an MPI_Barrier at the end of MPI_Init (diagnosis: start-up skew, as Score-P's
  *                 clock synchronization at initialization)
  *   MPITL_RESERVE_MB = n allocates n MiB when the library is loaded, before main, and keeps it (diagnosis:
@@ -50,11 +61,23 @@ static int mode = M_PMPI;
 static unsigned sets = S_P2P | S_REQ | S_HANDLE | S_COLL | S_MATCH;
 static int rank_ = -1;
 static long delay_ns_ = 0;
+static int nop_copy = 0;                  /* MPITL_NOP_COPY=1: the empty callback also copies the payload, =2: reads
+                                              one element instead */
+static int use_read = 0;                  /* MPITL_READ=1: attribution reads only the elements it needs
+                                              (MPI_T_event_read) instead of copying the whole payload */
+static long cb_delay_ns_ = 0;                 /* MPITL_CB_DELAY_NS */
+static int alglog_ = 0;                     /* MPITL_ALGLOG */
+static int late_ = 0;                       /* MPITL_LATE */
 
 static void read_config(void)
 {
     const char *m = getenv("MPITL_MODE"), *s = getenv("MPITL_SETS");
     if (getenv("MPITL_DELAY_NS")) delay_ns_ = atol(getenv("MPITL_DELAY_NS"));
+    nop_copy = getenv("MPITL_NOP_COPY") ? atoi(getenv("MPITL_NOP_COPY")) : 0;
+    use_read = getenv("MPITL_READ") && atoi(getenv("MPITL_READ"));
+    if (getenv("MPITL_CB_DELAY_NS")) cb_delay_ns_ = atol(getenv("MPITL_CB_DELAY_NS"));
+    alglog_ = getenv("MPITL_ALGLOG") && atoi(getenv("MPITL_ALGLOG"));
+    late_ = getenv("MPITL_LATE") && atoi(getenv("MPITL_LATE"));
     if (m) {
         mode = !strcmp(m, "off") ? M_OFF : !strcmp(m, "nop") ? M_NOP : !strcmp(m, "attr") ? M_ATTR : !strcmp(m, "pull") ? M_PULL : M_PMPI;
     }
@@ -114,9 +137,14 @@ static __thread nbc_t *cur_nbc;            /* non-blocking collective call in pr
 #define RMAP_SLOTS 16384
 static nbc_t nbc_tab[NBC_SLOTS];
 static struct { uint64_t token, parent; } rmap[RMAP_SLOTS];   /* internal receive token -> parent */
+/* The tables are locked only if callbacks can run concurrently, i.e. MPI_T or MPI was initialized above
+   MPI_THREAD_SINGLE (or MPITL_LOCK=1). An atomic test-and-set is a full barrier on x86: it waits for the raising
+   thread's earlier stores, e.g. a send into another core's shared-memory queue, which costs several hundred cycles per
+   event when every send goes to another core. */
 static atomic_flag lock = ATOMIC_FLAG_INIT;
-static inline void lk(void) { while (atomic_flag_test_and_set_explicit(&lock, memory_order_acquire)) { } }
-static inline void ulk(void) { atomic_flag_clear_explicit(&lock, memory_order_release); }
+static int locking = 1;
+static inline void lk(void) { if (locking) { while (atomic_flag_test_and_set_explicit(&lock, memory_order_acquire)) { } } }
+static inline void ulk(void) { if (locking) { atomic_flag_clear_explicit(&lock, memory_order_release); } }
 static inline unsigned hsh(uint64_t t, unsigned n) { return (unsigned) ((t >> 4) * 0x9E3779B97F4A7C15ull >> 40) & (n - 1); }
 
 static nbc_t *nbc_find(uint64_t tok, int create)
@@ -223,10 +251,40 @@ typedef struct { uint64_t request, comm; int32_t kind, flags; } req_ev_t;
 typedef struct { uint64_t request; int64_t msg_size; uint64_t parent_comm;
                  int32_t operation, algorithm, component, comm_size, root, level; } alg_ev_t;
 
+static struct { int32_t op, alg, comp; uint64_t n; } algtab[64];
+static int nalgtab;
+static void alg_note(MPI_T_event_instance ev)      /* elements of the algorithm event: ..., operation (3), algorithm (4), component (5) */
+{
+    int32_t op = -1, alg = -1, comp = -1;
+    MPI_T_event_read(ev, 3, &op); MPI_T_event_read(ev, 4, &alg); MPI_T_event_read(ev, 5, &comp);
+    for (int i = 0; i < nalgtab; ++i)
+        if (algtab[i].op == op && algtab[i].alg == alg && algtab[i].comp == comp) { algtab[i].n++; return; }
+    if (nalgtab < 64) { algtab[nalgtab].op = op; algtab[nalgtab].alg = alg; algtab[nalgtab].comp = comp; algtab[nalgtab++].n = 1; }
+}
+static inline void cb_delay_(void)
+{
+    struct timespec a, b;
+    clock_gettime(CLOCK_MONOTONIC, &a);
+    do { clock_gettime(CLOCK_MONOTONIC, &b); }
+    while ((b.tv_sec - a.tv_sec) * 1000000000L + (b.tv_nsec - a.tv_nsec) < cb_delay_ns_);
+}
+
+static volatile uint64_t nop_sink;
 static void cb_count(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_cb_safety s, void *u)
 {
-    (void) ev; (void) reg; (void) s;
+    (void) reg; (void) s;
     evcount[(intptr_t) u]++;
+    if (alglog_ && E_ALG == (intptr_t) u) alg_note(ev);
+    if (cb_delay_ns_) cb_delay_();
+    if (1 == nop_copy) {
+        uint64_t buf[16];                     /* >= the largest payload of the sets (alg_ev_t, 48 B) */
+        MPI_T_event_copy(ev, buf);
+        nop_sink = buf[0];
+    } else if (2 == nop_copy) {
+        uint64_t v = 0;
+        MPI_T_event_read(ev, 0, &v);          /* element 0 is a 64-bit integer in every event of the sets */
+        nop_sink = v;
+    }
 }
 
 static void cb_start(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_cb_safety s, void *u)
@@ -234,26 +292,41 @@ static void cb_start(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_
     (void) reg; (void) s;
     int k = (int) (intptr_t) u;
     evcount[k]++;
-    start_ev_t p;
-    MPI_T_event_copy(ev, &p);
-    if (p.parent) {                                    /* message of a non-blocking collective */
+    uint64_t request = 0, parent = 0;
+    int64_t length = 0;
+    int32_t tag = 0;
+    if (use_read) {                                    /* elements: request, parent, length, peer, peer_world, tag, flags */
+        MPI_T_event_read(ev, 1, &parent);
+        if (parent) {
+            if (E_SEND_START == k) MPI_T_event_read(ev, 2, &length);
+            else MPI_T_event_read(ev, 0, &request);
+        } else if (cur_call && E_SEND_START == k) {
+            MPI_T_event_read(ev, 5, &tag);
+            if (tag < 0) MPI_T_event_read(ev, 2, &length);
+        }
+    } else {
+        start_ev_t p;
+        MPI_T_event_copy(ev, &p);
+        request = p.request; parent = p.parent; length = p.length; tag = p.tag;
+    }
+    if (parent) {                                      /* message of a non-blocking collective */
         lk();
-        nbc_t *e = nbc_find(p.parent, 0);
+        nbc_t *e = nbc_find(parent, 0);
         /* the token of the current call is known from REQUEST_CREATED; only without the HANDLE set the first
            unknown parent seen inside the call is taken as its token (wrong if a callback of an older request
            posts a message during the call, as adapt does) */
-        if (!e && cur_nbc && (cur_nbc->token == p.parent || (0 == cur_nbc->token && !(sets & S_HANDLE)))) {
-            cur_nbc->token = p.parent;
+        if (!e && cur_nbc && (cur_nbc->token == parent || (0 == cur_nbc->token && !(sets & S_HANDLE)))) {
+            cur_nbc->token = parent;
             e = cur_nbc;
         }
         if (e) {
-            if (E_SEND_START == k) { e->msgs_out++; e->bytes_out += (uint64_t) p.length; }
-            else rmap_put(p.request, p.parent);
+            if (E_SEND_START == k) { e->msgs_out++; e->bytes_out += (uint64_t) length; }
+            else rmap_put(request, parent);
         }
         ulk();
-    } else if (p.tag < 0 && cur_call && E_SEND_START == k) { /* internal message of a blocking collective */
+    } else if (tag < 0 && cur_call && E_SEND_START == k) { /* internal message of a blocking collective */
         cur_call->msgs_out++;
-        cur_call->bytes_out += (uint64_t) p.length;
+        cur_call->bytes_out += (uint64_t) length;
     }
 }
 
@@ -263,16 +336,27 @@ static void cb_complete(MPI_T_event_instance ev, MPI_T_event_registration reg, M
     int k = (int) (intptr_t) u;
     evcount[k]++;
     if (E_RECV_COMPLETE != k) return;
-    compl_ev_t p;
-    MPI_T_event_copy(ev, &p);
-    if (p.tag >= 0) return;
+    uint64_t request = 0;
+    int64_t length = 0;
+    int32_t tag = 0;
+    if (use_read) {                                    /* elements: request, length, peer, peer_world, tag, flags */
+        MPI_T_event_read(ev, 4, &tag);
+        if (tag >= 0) return;
+        MPI_T_event_read(ev, 0, &request);
+        MPI_T_event_read(ev, 1, &length);
+    } else {
+        compl_ev_t p;
+        MPI_T_event_copy(ev, &p);
+        request = p.request; length = p.length; tag = p.tag;
+        if (tag >= 0) return;
+    }
     lk();
-    uint64_t parent = p.request ? rmap_take(p.request) : 0;
+    uint64_t parent = request ? rmap_take(request) : 0;
     nbc_t *e = parent ? nbc_find(parent, 0) : NULL;
     if (!e && parent && cur_nbc && cur_nbc->token == parent) e = cur_nbc;
-    if (e) { e->msgs_in++; e->bytes_in += (uint64_t) p.length; }
+    if (e) { e->msgs_in++; e->bytes_in += (uint64_t) length; }
     ulk();
-    if (!parent && cur_call) { cur_call->msgs_in++; cur_call->bytes_in += (uint64_t) p.length; }
+    if (!parent && cur_call) { cur_call->msgs_in++; cur_call->bytes_in += (uint64_t) length; }
 }
 
 static void cb_request(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_cb_safety s, void *u)
@@ -281,7 +365,13 @@ static void cb_request(MPI_T_event_instance ev, MPI_T_event_registration reg, MP
     int k = (int) (intptr_t) u;
     evcount[k]++;
     req_ev_t p;
-    MPI_T_event_copy(ev, &p);
+    if (use_read) {                                    /* elements: request, comm, kind, flags */
+        MPI_T_event_read(ev, 2, &p.kind);
+        if (2 != p.kind) return;
+        MPI_T_event_read(ev, 0, &p.request);
+    } else {
+        MPI_T_event_copy(ev, &p);
+    }
     if (2 != p.kind) return;                           /* collective requests only */
     lk();
     if (E_REQ_CREATED == k) {
@@ -322,8 +412,10 @@ static void cb_alg(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_
 {
     (void) reg; (void) s;
     evcount[(intptr_t) u]++;
+    if (alglog_) alg_note(ev);
     alg_ev_t p;
-    MPI_T_event_copy(ev, &p);
+    if (use_read) MPI_T_event_read(ev, 0, &p.request);  /* only the request is used */
+    else MPI_T_event_copy(ev, &p);
     if (p.request) {
         lk();
         nbc_t *e = nbc_find(p.request, 0);
@@ -393,6 +485,57 @@ static void pull_release(pull_t *e)
     MPI_T_pvar_handle_free(pull_sess, &e->h);
     pull_remove(e);
 }
+/* late binding (MPITL_LATE): binds after the call returns, reads before and after the wait */
+static pull_t late_tab[PULL_SLOTS];
+static uint64_t late_stat[9];   /* binds, bind failures, reads before ok, failed, bytes before, reads after ok, failed, bytes after, calls */
+static pull_t *late_find(uint64_t tok, int create)
+{
+    unsigned h = hsh(tok, PULL_SLOTS);
+    for (unsigned i = 0; i < PULL_SLOTS; ++i, h = (h + 1) & (PULL_SLOTS - 1)) {
+        if (late_tab[h].token == tok) return &late_tab[h];
+        if (0 == late_tab[h].token) { if (!create) return NULL; late_tab[h].token = tok; return &late_tab[h]; }
+    }
+    return NULL;
+}
+static void late_bind(MPI_Request rq)
+{
+    late_stat[8]++;
+    if (pull_idx_coll < 0 || MPI_REQUEST_NULL == rq) { late_stat[1]++; return; }
+    MPI_T_pvar_handle h; int cnt = 0;
+    if (MPI_SUCCESS == MPI_T_pvar_handle_alloc(pull_sess, pull_idx_coll, &rq, &h, &cnt)) {
+        pull_t *e = late_find((uint64_t) (uintptr_t) rq, 1);
+        if (e) { e->h = h; e->count = cnt; late_stat[0]++; } else { MPI_T_pvar_handle_free(pull_sess, &h); late_stat[1]++; }
+    } else {
+        late_stat[1]++;
+    }
+}
+static uint64_t late_sum(pull_t *e, int *ok)
+{
+    uint64_t s = 0;
+    *ok = e->count > 0 && e->count <= PULL_MAXCOUNT && MPI_SUCCESS == MPI_T_pvar_read(pull_sess, e->h, pull_buf);
+    if (*ok) for (int i = 0; i < e->count; ++i) s += pull_buf[i];
+    return s;
+}
+static void late_before(int n, MPI_Request *rq, pull_t **ent)
+{
+    for (int i = 0; i < n; ++i) {
+        ent[i] = MPI_REQUEST_NULL != rq[i] ? late_find((uint64_t) (uintptr_t) rq[i], 0) : NULL;
+        if (!ent[i]) continue;
+        int ok; uint64_t s = late_sum(ent[i], &ok);
+        if (ok) { late_stat[2]++; late_stat[4] += s; } else late_stat[3]++;
+    }
+}
+static void late_after(int n, pull_t **ent)
+{
+    for (int i = 0; i < n; ++i) {
+        if (!ent[i]) continue;
+        int ok; uint64_t s = late_sum(ent[i], &ok);   /* the request has been freed by the wait */
+        if (ok) { late_stat[5]++; late_stat[7] += s; } else late_stat[6]++;
+        MPI_T_pvar_handle_free(pull_sess, &ent[i]->h);
+        ent[i]->token = 0;                             /* deletion without shifting: the test program has few live requests */
+    }
+}
+
 static void cb_pull(MPI_T_event_instance ev, MPI_T_event_registration reg, MPI_T_cb_safety s, void *u)
 {
     (void) reg; (void) s;
@@ -468,6 +611,7 @@ static void mpit_setup_before(int level)
     for (int k = 0; k < E_N; ++k) evidx[k] = -1;
     if (mode < M_NOP) return;
     if (MPI_SUCCESS != MPI_T_init_thread(level, &provided)) { mode = M_PMPI; return; }
+    locking = provided > MPI_THREAD_SINGLE || (getenv("MPITL_LOCK") && atoi(getenv("MPITL_LOCK")));
     for (int k = 0; k < E_N; ++k) {
         if (MPI_SUCCESS != MPI_T_event_get_index(evdef[k].name, &evidx[k])) evidx[k] = -1;
     }
@@ -475,6 +619,9 @@ static void mpit_setup_before(int level)
 static void mpit_setup_after(void)
 {
     if (mode < M_NOP) return;
+    if (late_ && M_PULL != mode && MPI_SUCCESS == MPI_T_pvar_session_create(&pull_sess)
+        && MPI_SUCCESS != MPI_T_pvar_get_index("coll_libnbc_request_bytes", MPI_T_PVAR_CLASS_COUNTER, &pull_idx_coll))
+        pull_idx_coll = -1;
     if (M_PULL == mode) {                              /* only the two unbound handle events */
         if (MPI_SUCCESS == MPI_T_pvar_session_create(&pull_sess)) {
             if (MPI_SUCCESS != MPI_T_pvar_get_index("pml_ob1_request_bytes", MPI_T_PVAR_CLASS_SIZE, &pull_idx_p2p))
@@ -618,6 +765,8 @@ int MPI_Finalize(void)
         for (int i = 0; i < 5; ++i) loc[n++] = pull_stat[i];
         loc[n++] = (uint64_t) registrations;
         PMPI_Reduce(loc, sum, n, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);
+        uint64_t ls[9] = {0};
+        if (late_) PMPI_Reduce(late_stat, ls, 9, MPI_UINT64_T, MPI_SUM, 0, MPI_COMM_WORLD);
         if (0 == rank_) {
             static const char *mn[] = {"off", "pmpi", "nop", "attr", "pull"};
             int i = 0, size;
@@ -638,6 +787,16 @@ int MPI_Finalize(void)
                            (unsigned long long) sum[i + 1], (unsigned long long) sum[i + 2],
                            (unsigned long long) sum[i + 3], (unsigned long long) sum[i + 4]);
             }
+            if (late_) {
+                printf("MPITL late calls=%llu binds=%llu bind_fail=%llu before_ok=%llu before_fail=%llu bytes_before=%llu "
+                       "after_ok=%llu after_fail=%llu bytes_after=%llu\n", (unsigned long long) ls[8], (unsigned long long) ls[0],
+                       (unsigned long long) ls[1], (unsigned long long) ls[2], (unsigned long long) ls[3],
+                       (unsigned long long) ls[4], (unsigned long long) ls[5], (unsigned long long) ls[6], (unsigned long long) ls[7]);
+            }
+            if (alglog_)
+                for (int q = 0; q < nalgtab; ++q)
+                    printf("MPITL alg rank0 op=%d id=%d comp=%d n=%llu\n", algtab[q].op, algtab[q].alg, algtab[q].comp,
+                           (unsigned long long) algtab[q].n);
             if (M_PULL == mode)
                 printf("MPITL pull idx_p2p=%d idx_coll=%d binds=%llu bind_fail=%llu reads=%llu read_fail=%llu bytes=%llu\n",
                        pull_idx_p2p, pull_idx_coll, (unsigned long long) sum[i], (unsigned long long) sum[i + 1],
@@ -666,9 +825,11 @@ int MPI_Sendrecv(const void *sb, int sc, MPI_Datatype st, int dest, int stag, vo
 { ENTER(); int rc = PMPI_Sendrecv(sb, sc, st, dest, stag, rb, rc_, rt, src, rtag, comm, status);
   LEAVE(F_Sendrecv, mode ? tsize(st, sc) : 0); return rc; }
 int MPI_Wait(MPI_Request *rq, MPI_Status *st)
-{ ENTER(); int rc = PMPI_Wait(rq, st); LEAVE(F_Wait, 0); return rc; }
+{ ENTER(); pull_t *le_[1]; if (late_) late_before(1, rq, le_);
+  int rc = PMPI_Wait(rq, st); if (late_) late_after(1, le_); LEAVE(F_Wait, 0); return rc; }
 int MPI_Waitall(int n, MPI_Request rq[], MPI_Status st[])
-{ ENTER(); int rc = PMPI_Waitall(n, rq, st); LEAVE(F_Waitall, 0); return rc; }
+{ ENTER(); pull_t *le_[64]; int ln_ = n < 64 ? n : 64; if (late_) late_before(ln_, rq, le_);
+  int rc = PMPI_Waitall(n, rq, st); if (late_) late_after(ln_, le_); LEAVE(F_Waitall, 0); return rc; }
 int MPI_Waitany(int n, MPI_Request rq[], int *idx, MPI_Status *st)
 { ENTER(); int rc = PMPI_Waitany(n, rq, idx, st); LEAVE(F_Waitany, 0); return rc; }
 int MPI_Test(MPI_Request *rq, int *flag, MPI_Status *st)
@@ -720,6 +881,7 @@ int MPI_Ibcast(void *b, int count, MPI_Datatype dt, int root, MPI_Comm comm, MPI
   LEAVE(F_Ibcast, mode ? tsize(dt, count) : 0); return rc; }
 int MPI_Iallreduce(const void *sb, void *rb, int count, MPI_Datatype dt, MPI_Op op, MPI_Comm comm, MPI_Request *rq)
 { ENTER(); NBC_BEGIN(F_Iallreduce); int rc = PMPI_Iallreduce(sb, rb, count, dt, op, comm, rq); NBC_END(F_Iallreduce, rq);
+  if (late_ && MPI_SUCCESS == rc) late_bind(*rq);
   LEAVE(F_Iallreduce, mode ? tsize(dt, count) : 0); return rc; }
 int MPI_Ialltoall(const void *sb, int sc, MPI_Datatype st, void *rb, int rc_, MPI_Datatype rt, MPI_Comm comm,
                   MPI_Request *rq)
